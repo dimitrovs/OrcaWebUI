@@ -13,6 +13,10 @@ find_package(libnoise REQUIRED)
 
 add_subdirectory(libslic3r)
 
+if (ORCA_WEB_GUI)
+    add_subdirectory(webgui)
+endif ()
+
 if (SLIC3R_GUI)
     # Before wxWidgets is found, so the automation core builds without wx (see its CMakeLists.txt).
     add_subdirectory(libslic3r_automation)

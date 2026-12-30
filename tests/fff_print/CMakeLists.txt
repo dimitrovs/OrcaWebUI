@@ -50,6 +50,10 @@ add_executable(${_TEST_NAME}_tests
 	test_wipe_tower.cpp
 	)
 target_link_libraries(${_TEST_NAME}_tests test_common libslic3r Catch2::Catch2WithMain)
+if (ORCA_WEB_GUI AND TARGET orcaslicer_webgui_engine)
+    target_sources(${_TEST_NAME}_tests PRIVATE test_web_slice.cpp)
+    target_link_libraries(${_TEST_NAME}_tests PRIVATE orcaslicer_webgui_engine)
+endif ()
 if (SLIC3R_PCH AND NOT SLIC3R_SYNTAXONLY)
     add_precompiled_header(${_TEST_NAME}_tests ${CMAKE_SOURCE_DIR}/src/libslic3r/pchheader.hpp FORCEINCLUDE)
 endif ()
