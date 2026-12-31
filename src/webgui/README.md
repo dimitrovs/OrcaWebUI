@@ -494,6 +494,13 @@ status uses `/api/printer` with nozzle/bed temperatures, and `/api/job`
 commands handle pause, resume and cancel. Moonraker's
 queue, history, webcam, console and motion panels are hidden while OctoPrint is
 selected because those controls use Moonraker-specific APIs.
+The host selector also offers PrusaLink and PrusaConnect. Connection checks and
+G-code uploads run through OrcaSlicer's upstream `PrusaLink` and `PrusaConnect`
+client classes, including capability-driven PUT versus form uploads, API-key
+authentication and start-after-upload requests. Live status, pause, resume and
+cancel controls remain limited to Moonraker and OctoPrint because the web panel
+does not yet implement the PrusaLink monitoring API. Both newer host choices
+persist in the bounded HttpOnly connection preference cookie.
 The print queue can be refreshed, started, and edited by removing a selected
 job through Moonraker's queue endpoints. Recent job history can be refreshed
 through Moonraker's history API. Discovered webcam snapshots are fetched by the

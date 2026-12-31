@@ -51,6 +51,8 @@ PrintHost* PrintHost::get_print_host(DynamicPrintConfig* config)
         return nullptr;
     const auto* host_type = config->option<ConfigOptionEnum<PrintHostType>>("host_type");
     switch (host_type == nullptr ? htOctoPrint : host_type->value) {
+    case htPrusaLink: return new PrusaLink(config);
+    case htPrusaConnect: return new PrusaConnect(config);
     case htMoonraker: return new Moonraker(config);
     case htOctoPrint: return new OctoPrint(config);
     default: return nullptr;

@@ -1597,6 +1597,10 @@ void ApplicationFrame::load_connection_preferences()
     if (const std::string* host = application->environment().getCookie("orca_printer_host")) {
         if (*host == "octoprint")
             connection.host = PrinterHostType::octoprint;
+        else if (*host == "prusalink")
+            connection.host = PrinterHostType::prusalink;
+        else if (*host == "prusaconnect")
+            connection.host = PrinterHostType::prusaconnect;
         else if (*host == "moonraker")
             connection.host = PrinterHostType::moonraker;
     }
@@ -1717,7 +1721,10 @@ void ApplicationFrame::store_connection_preferences(const PrinterConnection& con
     };
     store("orca_status_refresh", connection.status_auto_refresh ? "1" : "0");
     store("orca_status_interval", std::to_string(connection.status_refresh_seconds));
-    store("orca_printer_host", connection.host == PrinterHostType::octoprint ? "octoprint" : "moonraker");
+    store("orca_printer_host", connection.host == PrinterHostType::octoprint ? "octoprint"
+                                 : connection.host == PrinterHostType::prusalink ? "prusalink"
+                                 : connection.host == PrinterHostType::prusaconnect ? "prusaconnect"
+                                                                                   : "moonraker");
     store("orca_webcam_refresh", connection.webcam_auto_refresh ? "1" : "0");
     store("orca_webcam_interval", std::to_string(connection.webcam_refresh_seconds));
     store("orca_color_theme", preferences.color_theme == ColorTheme::dark ? "dark"

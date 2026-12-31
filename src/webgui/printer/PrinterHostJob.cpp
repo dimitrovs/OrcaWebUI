@@ -18,20 +18,28 @@ namespace {
 std::unique_ptr<Slic3r::PrintHost> make_print_host(const PrinterHostRequest& request)
 {
     Slic3r::DynamicPrintConfig config;
-    config.set_key_value("host_type", new Slic3r::ConfigOptionEnum<Slic3r::PrintHostType>(
-                                          request.host == PrinterHostType::octoprint
-                                              ? Slic3r::htOctoPrint
-                                              : Slic3r::htMoonraker));
+    Slic3r::PrintHostType host_type = Slic3r::htMoonraker;
+    switch (request.host) {
+    case PrinterHostType::moonraker: host_type = Slic3r::htMoonraker; break;
+    case PrinterHostType::octoprint: host_type = Slic3r::htOctoPrint; break;
+    case PrinterHostType::prusalink: host_type = Slic3r::htPrusaLink; break;
+    case PrinterHostType::prusaconnect: host_type = Slic3r::htPrusaConnect; break;
+    }
+    config.set_key_value("host_type", new Slic3r::ConfigOptionEnum<Slic3r::PrintHostType>(host_type));
     config.set_key_value("print_host", new Slic3r::ConfigOptionString(request.endpoint));
     config.set_key_value("printhost_apikey", new Slic3r::ConfigOptionString(request.api_key));
     config.set_key_value("printhost_cafile", new Slic3r::ConfigOptionString());
+    config.set_key_value("printhost_authorization_type",
+                         new Slic3r::ConfigOptionEnum<Slic3r::AuthorizationType>(Slic3r::atKeyPassword));
+    config.set_key_value("printhost_user", new Slic3r::ConfigOptionString());
+    config.set_key_value("printhost_password", new Slic3r::ConfigOptionString());
     config.set_key_value("printhost_ssl_ignore_revoke", new Slic3r::ConfigOptionBool(false));
     return std::unique_ptr<Slic3r::PrintHost>(Slic3r::PrintHost::get_print_host(&config));
 }
 
 std::string host_label(PrinterHostType host)
 {
-    return host == PrinterHostType::octoprint ? "OctoPrint" : "Moonraker";
+    return printer_host_name(host);
 }
 
 } // namespace

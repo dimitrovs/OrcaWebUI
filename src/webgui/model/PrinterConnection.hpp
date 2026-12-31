@@ -10,6 +10,8 @@ enum class PrinterHostType
 {
     moonraker,
     octoprint,
+    prusalink,
+    prusaconnect,
 };
 
 struct PrinterConnection
@@ -35,6 +37,7 @@ NormalizedEndpoint normalize_moonraker_endpoint(const std::string& input);
 NormalizedEndpoint normalize_octoprint_endpoint(const std::string& input);
 NormalizedEndpoint normalize_printer_endpoint(const std::string& input, PrinterHostType host);
 std::string resolve_endpoint_url(const std::string& endpoint, const std::string& reference);
+const char* printer_host_name(PrinterHostType host);
 
 class PrinterConnectionSettings
 {

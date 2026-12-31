@@ -184,6 +184,24 @@ std::string octoprint_response(const HttpRequest& request)
     throw std::runtime_error("Unexpected OctoPrint request: " + request.method + " " + request.target);
 }
 
+std::string prusalink_response(const HttpRequest& request)
+{
+    if (request.method == "GET" && request.target == "/api/version")
+        return R"({"api":"0.1","server":"0.8.0","text":"PrusaLink 0.8.0","capabilities":{"upload-by-put":true}})";
+    if (request.method == "PUT" && request.target == "/api/v1/files/local/demo.gcode")
+        return "{}";
+    throw std::runtime_error("Unexpected PrusaLink request: " + request.method + " " + request.target);
+}
+
+std::string prusaconnect_response(const HttpRequest& request)
+{
+    if (request.method == "GET" && request.target == "/api/version")
+        return R"({"api":"0.1","server":"0.8.0","text":"PrusaLink 0.8.0","capabilities":{"upload-by-put":false}})";
+    if (request.method == "POST" && request.target == "/api/files/local")
+        return "Upload accepted";
+    throw std::runtime_error("Unexpected PrusaConnect request: " + request.method + " " + request.target);
+}
+
 std::filesystem::path make_gcode_file()
 {
     static std::atomic<unsigned> next{1};
@@ -272,6 +290,66 @@ TEST_CASE("OctoPrint test and upload use Orca's print host client", "[WebGuiPrin
     CHECK(requests[2].method == "POST");
     CHECK(requests[2].target == "/api/files/local");
     check_upload_body(requests[2]);
+    std::error_code error;
+    std::filesystem::remove(gcode, error);
+}
+
+TEST_CASE("PrusaLink test and upload use Orca's print host client", "[WebGuiPrinter]")
+{
+    LoopbackHostServer server(3, prusalink_response);
+    const std::filesystem::path gcode = make_gcode_file();
+    const orca::web::PrinterHostRequest request{
+        orca::web::PrinterHostType::prusalink, server.endpoint(), "prusalink-secret"};
+
+    const orca::web::PrinterHostResult test = orca::web::test_printer_host(request);
+    CHECK(test.ok);
+    CHECK(test.message.find("PrusaLink") != std::string::npos);
+
+    const orca::web::PrinterHostResult upload =
+        orca::web::upload_printer_file(request, gcode, "demo.gcode");
+    CHECK(upload.ok);
+
+    const auto requests = server.wait();
+    REQUIRE(requests.size() == 3);
+    CHECK(requests[0].method == "GET");
+    CHECK(requests[0].target == "/api/version");
+    check_header(requests[0], "X-Api-Key: prusalink-secret");
+    CHECK(requests[1].method == "GET");
+    CHECK(requests[1].target == "/api/version");
+    CHECK(requests[2].method == "PUT");
+    CHECK(requests[2].target == "/api/v1/files/local/demo.gcode");
+    check_header(requests[2], "Print-After-Upload: ?1");
+    check_header(requests[2], "Content-Type: text/x.gcode");
+    CHECK(requests[2].body.find("G28") != std::string::npos);
+    std::error_code error;
+    std::filesystem::remove(gcode, error);
+}
+
+TEST_CASE("PrusaConnect test and upload use Orca's print host client", "[WebGuiPrinter]")
+{
+    LoopbackHostServer server(3, prusaconnect_response);
+    const std::filesystem::path gcode = make_gcode_file();
+    const orca::web::PrinterHostRequest request{
+        orca::web::PrinterHostType::prusaconnect, server.endpoint(), "prusaconnect-secret"};
+
+    const orca::web::PrinterHostResult test = orca::web::test_printer_host(request);
+    CHECK(test.ok);
+    CHECK(test.message.find("Prusa Connect") != std::string::npos);
+
+    const orca::web::PrinterHostResult upload =
+        orca::web::upload_printer_file(request, gcode, "demo.gcode");
+    CHECK(upload.ok);
+
+    const auto requests = server.wait();
+    REQUIRE(requests.size() == 3);
+    CHECK(requests[0].method == "GET");
+    CHECK(requests[0].target == "/api/version");
+    CHECK(requests[2].method == "POST");
+    CHECK(requests[2].target == "/api/files/local");
+    check_header(requests[2], "X-Api-Key: prusaconnect-secret");
+    CHECK(requests[2].body.find("name=\"to_print\"\r\n\r\nTrue") != std::string::npos);
+    CHECK(requests[2].body.find("filename=\"demo.gcode\"") != std::string::npos);
+    CHECK(requests[2].body.find("G28") != std::string::npos);
     std::error_code error;
     std::filesystem::remove(gcode, error);
 }

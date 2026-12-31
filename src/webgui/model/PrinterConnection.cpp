@@ -5,6 +5,17 @@
 
 namespace orca::web {
 
+const char* printer_host_name(PrinterHostType host)
+{
+    switch (host) {
+    case PrinterHostType::moonraker: return "Moonraker";
+    case PrinterHostType::octoprint: return "OctoPrint";
+    case PrinterHostType::prusalink: return "PrusaLink";
+    case PrinterHostType::prusaconnect: return "PrusaConnect";
+    }
+    return "Printer";
+}
+
 NormalizedEndpoint normalize_printer_endpoint(const std::string& input, PrinterHostType host_type)
 {
     NormalizedEndpoint result;
@@ -28,7 +39,7 @@ NormalizedEndpoint normalize_printer_endpoint(const std::string& input, PrinterH
                            value.find('#') != std::string::npos;
     if (value.size() > 2048 || (!http && !https) || host_name.empty() || !safe_characters || forbidden) {
         result.error = std::string("Enter an http:// or https:// ") +
-                       (host_type == PrinterHostType::octoprint ? "OctoPrint" : "Moonraker") +
+                       printer_host_name(host_type) +
                        " address without credentials, a query, or a fragment.";
         return result;
     }

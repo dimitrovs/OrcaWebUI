@@ -1996,6 +1996,11 @@ TEST_CASE("Moonraker endpoints are restricted to normalized HTTP addresses", "[W
     const auto invalid_octoprint = orca::web::normalize_octoprint_endpoint("octoprint.local");
     CHECK_FALSE(invalid_octoprint.valid);
     CHECK(invalid_octoprint.error.find("OctoPrint") != std::string::npos);
+    CHECK(std::string(orca::web::printer_host_name(orca::web::PrinterHostType::prusalink)) == "PrusaLink");
+    const auto prusa = orca::web::normalize_printer_endpoint("https://prusa.example/api/",
+                                                             orca::web::PrinterHostType::prusaconnect);
+    REQUIRE(prusa.valid);
+    CHECK(prusa.endpoint == "https://prusa.example/api");
     CHECK(orca::web::resolve_endpoint_url("http://printer:7125", "/webcam/?action=snapshot") ==
           "http://printer:7125/webcam/?action=snapshot");
     CHECK(orca::web::resolve_endpoint_url("https://prints.example/api", "/camera/snapshot") ==

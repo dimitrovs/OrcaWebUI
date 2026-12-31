@@ -8401,6 +8401,41 @@ void PreviewPanel::render_result_card(const SliceResult& result, Wt::WContainerW
     }
 }
 
+namespace {
+
+int printer_host_combo_index(PrinterHostType host)
+{
+    switch (host) {
+    case PrinterHostType::moonraker: return 0;
+    case PrinterHostType::octoprint: return 1;
+    case PrinterHostType::prusalink: return 2;
+    case PrinterHostType::prusaconnect: return 3;
+    }
+    return 0;
+}
+
+PrinterHostType printer_host_from_combo_index(int index)
+{
+    switch (index) {
+    case 1: return PrinterHostType::octoprint;
+    case 2: return PrinterHostType::prusalink;
+    case 3: return PrinterHostType::prusaconnect;
+    default: return PrinterHostType::moonraker;
+    }
+}
+
+bool printer_host_has_status_monitoring(PrinterHostType host)
+{
+    return host == PrinterHostType::moonraker || host == PrinterHostType::octoprint;
+}
+
+bool printer_host_has_direct_job_control(PrinterHostType host)
+{
+    return host == PrinterHostType::moonraker || host == PrinterHostType::octoprint;
+}
+
+} // namespace
+
 DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& settings, SessionOutputSettings& output,
                          Wt::Http::Client& client, SessionUpdates& session_updates)
     : m_settings(settings),
@@ -8426,10 +8461,17 @@ DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& setting
     m_host_combo->addStyleClass("profile-combo device-host-combo");
     m_host_combo->addItem("Moonraker / Klipper");
     m_host_combo->addItem("OctoPrint");
-    m_host_combo->setCurrentIndex(saved.host == PrinterHostType::octoprint ? 1 : 0);
+    m_host_combo->addItem("PrusaLink");
+    m_host_combo->addItem("PrusaConnect");
+    m_host_combo->setCurrentIndex(printer_host_combo_index(saved.host));
     m_host_combo->changed().connect([this]() {
         PrinterConnection connection = m_settings.snapshot();
-        connection.host = m_host_combo->currentIndex() == 1 ? PrinterHostType::octoprint : PrinterHostType::moonraker;
+        connection.host = printer_host_from_combo_index(m_host_combo->currentIndex());
+        if (connection.host == PrinterHostType::prusaconnect && connection.endpoint.empty()) {
+            connection.endpoint = "https://connect.prusa3d.com";
+            if (m_endpoint)
+                m_endpoint->setText(connection.endpoint);
+        }
         connection.ready = false;
         m_settings.set(connection);
         m_ready = false;
@@ -8437,9 +8479,9 @@ DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& setting
         reset_monitor();
         update_host_controls();
         update_print_actions();
-        show_status(false, "Printer host changed", connection.host == PrinterHostType::octoprint
-                                                        ? "Enter the OctoPrint address and test the connection."
-                                                        : "Enter the Moonraker address and test the connection.");
+        show_status(false, "Printer host changed",
+                    std::string("Enter the ") + printer_host_name(connection.host) +
+                        " address and test the connection.");
     });
 
     add_text(*form, "Server address", "override-label");
@@ -8563,7 +8605,8 @@ DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& setting
     m_status_timer = std::make_unique<Wt::WTimer>();
     m_status_timer->setInterval(std::chrono::seconds(saved.status_refresh_seconds));
     m_status_timer->timeout().connect([this]() {
-        if (m_status_auto_refresh->isChecked() && m_ready && m_request == Request::none)
+        if (m_status_auto_refresh->isChecked() && m_ready && m_request == Request::none &&
+            printer_host_has_status_monitoring(m_settings.snapshot().host))
             refresh_status();
     });
     m_status_auto_refresh->changed().connect([this]() {
@@ -8699,23 +8742,59 @@ DevicePanel::~DevicePanel()
 void DevicePanel::update_host_controls()
 {
     const PrinterConnection connection = m_settings.snapshot();
-    const bool octoprint = connection.host == PrinterHostType::octoprint;
-    if (m_host_combo && m_host_combo->currentIndex() != (octoprint ? 1 : 0))
-        m_host_combo->setCurrentIndex(octoprint ? 1 : 0);
-    if (m_form_title)
-        m_form_title->setText(octoprint ? "OctoPrint connection" : "Moonraker connection");
-    if (m_form_description)
-        m_form_description->setText(octoprint ? "Connect to a printer through the OctoPrint REST API."
-                                             : "Connect to a Klipper printer through its Moonraker HTTP server.");
-    if (m_endpoint)
-        m_endpoint->setPlaceholderText(octoprint ? "http://octoprint.local" : "http://printer.local:7125");
+    const PrinterHostType host_type = connection.host;
+    if (m_host_combo && m_host_combo->currentIndex() != printer_host_combo_index(host_type))
+        m_host_combo->setCurrentIndex(printer_host_combo_index(host_type));
+    if (m_form_title) {
+        switch (host_type) {
+        case PrinterHostType::moonraker: m_form_title->setText("Moonraker connection"); break;
+        case PrinterHostType::octoprint: m_form_title->setText("OctoPrint connection"); break;
+        case PrinterHostType::prusalink: m_form_title->setText("PrusaLink connection"); break;
+        case PrinterHostType::prusaconnect: m_form_title->setText("PrusaConnect connection"); break;
+        }
+    }
+    if (m_form_description) {
+        switch (host_type) {
+        case PrinterHostType::moonraker:
+            m_form_description->setText("Connect to a Klipper printer through its Moonraker HTTP server.");
+            break;
+        case PrinterHostType::octoprint:
+            m_form_description->setText("Connect to a printer through the OctoPrint REST API.");
+            break;
+        case PrinterHostType::prusalink:
+            m_form_description->setText("Test and send files through OrcaSlicer's PrusaLink print host client.");
+            break;
+        case PrinterHostType::prusaconnect:
+            m_form_description->setText("Test and send files through OrcaSlicer's PrusaConnect print host client.");
+            break;
+        }
+    }
+    if (m_endpoint) {
+        switch (host_type) {
+        case PrinterHostType::moonraker: m_endpoint->setPlaceholderText("http://printer.local:7125"); break;
+        case PrinterHostType::octoprint: m_endpoint->setPlaceholderText("http://octoprint.local"); break;
+        case PrinterHostType::prusalink: m_endpoint->setPlaceholderText("http://prusalink.local"); break;
+        case PrinterHostType::prusaconnect: m_endpoint->setPlaceholderText("https://connect.prusa3d.com"); break;
+        }
+    }
     if (!m_ready && m_status_detail)
-        m_status_detail->setText(octoprint ? "Enter an OctoPrint address to test the connection."
-                                          : "Enter a Moonraker server to test the connection.");
-    for (Wt::WContainerWidget* host : {m_monitor_controls, m_motion_actions, m_console_host, m_queue_card,
-                                       m_history_card, m_webcam_card}) {
-        if (host)
-            host->setHidden(octoprint);
+        m_status_detail->setText(std::string("Enter a ") + printer_host_name(host_type) + " address to test the connection.");
+
+    const bool moonraker = host_type == PrinterHostType::moonraker;
+    for (Wt::WContainerWidget* host_card : {m_monitor_controls, m_motion_actions, m_console_host, m_queue_card,
+                                            m_history_card, m_webcam_card}) {
+        if (host_card)
+            host_card->setHidden(!moonraker);
+    }
+    const bool has_status = printer_host_has_status_monitoring(host_type);
+    const bool has_job_control = printer_host_has_direct_job_control(host_type);
+    if (m_refresh_button)
+        m_refresh_button->setHidden(!has_status);
+    if (m_status_auto_refresh)
+        m_status_auto_refresh->setHidden(!has_status);
+    for (Wt::WPushButton* button : {m_pause_button, m_resume_button, m_cancel_button}) {
+        if (button)
+            button->setHidden(!has_job_control);
     }
 }
 
@@ -8740,8 +8819,7 @@ void DevicePanel::test_connection()
     m_request_host = connection.host;
     set_busy(true);
     show_status(false, "Testing connection",
-                std::string("Testing ") +
-                    (connection.host == PrinterHostType::octoprint ? "OctoPrint" : "Moonraker") +
+                std::string("Testing ") + printer_host_name(connection.host) +
                     " through OrcaSlicer's print host backend.");
 
     const std::string session_id = Wt::WApplication::instance()->sessionId();
@@ -8786,8 +8864,7 @@ void DevicePanel::finish_test_connection(PrinterHostResult result)
     connection.ready = true;
     m_settings.set(connection);
     reset_monitor();
-    show_status(true, connection.host == PrinterHostType::octoprint ? "OctoPrint reachable"
-                                                                   : "Moonraker reachable",
+    show_status(true, std::string(printer_host_name(connection.host)) + " reachable",
                 result.message);
     set_busy(false);
 }
@@ -8797,6 +8874,12 @@ void DevicePanel::refresh_status()
     const PrinterConnection connection = m_settings.snapshot();
     if (connection.endpoint.empty())
         return;
+    if (!printer_host_has_status_monitoring(connection.host)) {
+        show_status(m_ready, "Live monitoring unavailable",
+                    std::string(printer_host_name(connection.host)) +
+                        " connection tests and uploads use OrcaSlicer's upstream print host client; live status is not yet available in the web panel.");
+        return;
+    }
     if (connection.host == PrinterHostType::octoprint)
         request("/api/printer", connection, Request::refresh_status);
     else
@@ -8875,11 +8958,9 @@ void DevicePanel::upload_gcode()
     m_request = Request::upload_gcode;
     m_request_host = connection.host;
     set_busy(true);
+    const std::string host_name = printer_host_name(connection.host);
     show_status(m_ready, "Uploading G-code", output.filename + " is being sent through OrcaSlicer's " +
-                                             (connection.host == PrinterHostType::octoprint
-                                                  ? "OctoPrint"
-                                                  : "Moonraker") +
-                                             " print host client.");
+                                             host_name + " print host client.");
     const std::string session_id = Wt::WApplication::instance()->sessionId();
     const auto alive = m_alive;
     auto* updates = &m_updates;
@@ -8887,7 +8968,7 @@ void DevicePanel::upload_gcode()
     m_updates.acquire();
     const bool started = m_printer_job.start_upload(
         {connection.host, connection.endpoint, connection.api_key}, staged, output.filename,
-        [this, alive, session_id, last_bucket, octoprint = connection.host == PrinterHostType::octoprint](
+        [this, alive, session_id, last_bucket, host_name](
             std::size_t sent, std::size_t total) {
             if (total == 0 || total == static_cast<std::size_t>(-1))
                 return;
@@ -8900,11 +8981,10 @@ void DevicePanel::upload_gcode()
             }
             if (bucket <= previous)
                 return;
-            post_to_session(session_id, alive, [this, percent, octoprint]() {
+            post_to_session(session_id, alive, [this, percent, host_name]() {
                 if (m_request == Request::upload_gcode) {
                     show_status(m_ready, "Uploading G-code",
-                                std::to_string(percent) + "% sent to " +
-                                    (octoprint ? "OctoPrint" : "Moonraker") + " through OrcaSlicer.");
+                                std::to_string(percent) + "% sent to " + host_name + " through OrcaSlicer.");
                 }
             });
         },
@@ -8942,7 +9022,8 @@ void DevicePanel::finish_upload_gcode(PrinterHostResult result)
 void DevicePanel::pause_print()
 {
     const PrinterConnection connection = m_settings.snapshot();
-    if (!m_ready || connection.endpoint.empty() || m_request != Request::none)
+    if (!m_ready || connection.endpoint.empty() || m_request != Request::none ||
+        !printer_host_has_direct_job_control(connection.host))
         return;
     Wt::Http::Message request;
     if (!connection.api_key.empty())
@@ -8971,7 +9052,8 @@ void DevicePanel::pause_print()
 void DevicePanel::cancel_print()
 {
     const PrinterConnection connection = m_settings.snapshot();
-    if (!m_ready || connection.endpoint.empty() || m_request != Request::none)
+    if (!m_ready || connection.endpoint.empty() || m_request != Request::none ||
+        !printer_host_has_direct_job_control(connection.host))
         return;
     Wt::Http::Message request;
     if (!connection.api_key.empty())
@@ -9001,7 +9083,8 @@ void DevicePanel::cancel_print()
 void DevicePanel::resume_print()
 {
     const PrinterConnection connection = m_settings.snapshot();
-    if (!m_ready || connection.endpoint.empty() || m_request != Request::none)
+    if (!m_ready || connection.endpoint.empty() || m_request != Request::none ||
+        !printer_host_has_direct_job_control(connection.host))
         return;
     Wt::Http::Message request;
     if (!connection.api_key.empty())
@@ -9258,7 +9341,7 @@ void DevicePanel::request(const std::string& path, const PrinterConnection& conn
     m_request_host = connection.host;
     set_busy(true);
     show_status(false, operation == Request::test_connection ? "Testing connection" : "Refreshing status",
-                connection.host == PrinterHostType::octoprint ? "Waiting for OctoPrint." : "Waiting for Moonraker.");
+                std::string("Waiting for ") + printer_host_name(connection.host) + ".");
 
     std::vector<Wt::Http::Message::Header> headers;
     if (!connection.api_key.empty())
@@ -9672,10 +9755,13 @@ void DevicePanel::update_print_actions()
         return;
     if (m_host_combo)
         m_host_combo->enable();
-    const bool moonraker = m_settings.snapshot().host == PrinterHostType::moonraker;
+    const PrinterHostType host_type = m_settings.snapshot().host;
+    const bool moonraker = host_type == PrinterHostType::moonraker;
+    const bool has_status = printer_host_has_status_monitoring(host_type);
+    const bool has_job_control = printer_host_has_direct_job_control(host_type);
     m_test_button->enable();
     m_use_gcode_button->enable();
-    if (m_ready)
+    if (m_ready && has_status)
         m_refresh_button->enable();
     else
         m_refresh_button->disable();
@@ -9711,15 +9797,15 @@ void DevicePanel::update_print_actions()
         m_upload_print_button->disable();
     const bool printing = m_ready && m_print_state == "printing";
     const bool paused = m_ready && m_print_state == "paused";
-    if (printing)
+    if (printing && has_job_control)
         m_pause_button->enable();
     else
         m_pause_button->disable();
-    if (paused)
+    if (paused && has_job_control)
         m_resume_button->enable();
     else
         m_resume_button->disable();
-    if (printing || paused)
+    if ((printing || paused) && has_job_control)
         m_cancel_button->enable();
     else
         m_cancel_button->disable();
