@@ -429,6 +429,81 @@ TEST_CASE("Native brush painting applies a stroke across a real model", "[WebGui
                     .indices.empty());
 }
 
+TEST_CASE("Native overhang-only paint rejects top facets and paints bottom facets", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelPaintJob::available());
+    TemporaryDirectory temporary;
+    store_cube(temporary.path / "overhang.stl", 20.0);
+    const orca::web::ModelFile input =
+        model_file(15, "overhang.stl", temporary.path / "overhang.stl");
+
+    Slic3r::Model native = load_native_model(input.stored_path);
+    Slic3r::ModelVolume* volume = native.objects.front()->volumes.front();
+    const Slic3r::Transform3d world =
+        native.objects.front()->instances.front()->get_matrix() * volume->get_matrix();
+    std::size_t top_index = volume->mesh().its.indices.size();
+    std::size_t bottom_index = volume->mesh().its.indices.size();
+    for (std::size_t index = 0; index < volume->mesh().its.indices.size(); ++index) {
+        const auto& triangle = volume->mesh().its.indices[index];
+        const Slic3r::Vec3f normal =
+            (volume->mesh().its.vertices[triangle[1]] - volume->mesh().its.vertices[triangle[0]])
+                .cross(volume->mesh().its.vertices[triangle[2]] - volume->mesh().its.vertices[triangle[0]]);
+        if (normal.norm() <= 0.0f)
+            continue;
+        const float z = normal.normalized().z();
+        if (z > 0.9f && top_index == volume->mesh().its.indices.size())
+            top_index = index;
+        if (z < -0.9f && bottom_index == volume->mesh().its.indices.size())
+            bottom_index = index;
+    }
+    REQUIRE(top_index < volume->mesh().its.indices.size());
+    REQUIRE(bottom_index < volume->mesh().its.indices.size());
+
+    const auto world_hit = [&](std::size_t triangle_index) {
+        const auto& triangle = volume->mesh().its.indices[triangle_index];
+        const Slic3r::Vec3d centroid =
+            (volume->mesh().its.vertices[triangle[0]].cast<double>() +
+             volume->mesh().its.vertices[triangle[1]].cast<double>() +
+             volume->mesh().its.vertices[triangle[2]].cast<double>()) /
+            3.0;
+        return world * centroid;
+    };
+
+    orca::web::ModelPaintRequest request;
+    request.model_id = input.id;
+    request.kind = orca::web::ModelPaintKind::support;
+    request.mode = orca::web::ModelPaintMode::fill;
+    request.paint_state = 1;
+    request.fill_angle_degrees = 30.0f;
+    request.overhang_only = true;
+    request.overhang_threshold_degrees = 45.0f;
+    request.triangle_index = top_index;
+    Slic3r::Vec3d hit = world_hit(top_index);
+    request.hit_position = {hit.x(), hit.y(), hit.z()};
+    orca::web::ModelPaintJob top_job;
+    const auto top = run_job<orca::web::ModelPaintResult>([&](auto complete) {
+        return top_job.start(input, request, temporary.path, "overhang-top", std::move(complete));
+    });
+    INFO(top.error);
+    REQUIRE(top.success);
+    CHECK_FALSE(top.modified);
+
+    request.triangle_index = bottom_index;
+    hit = world_hit(bottom_index);
+    request.hit_position = {hit.x(), hit.y(), hit.z()};
+    orca::web::ModelPaintJob bottom_job;
+    const auto bottom = run_job<orca::web::ModelPaintResult>([&](auto complete) {
+        return bottom_job.start(input, request, temporary.path, "overhang-bottom", std::move(complete));
+    });
+    INFO(bottom.error);
+    REQUIRE(bottom.success);
+    REQUIRE(bottom.modified);
+    Slic3r::Model painted = load_native_model(bottom.path);
+    Slic3r::ModelVolume* painted_volume = painted.objects.front()->volumes.front();
+    CHECK(painted_volume->supported_facets.has_facets(*painted_volume,
+                                                      Slic3r::EnforcerBlockerType::ENFORCER));
+}
+
 TEST_CASE("Native simplification reduces a real mesh", "[WebGuiNativeModels]")
 {
     REQUIRE(orca::web::ModelSimplifyJob::available());

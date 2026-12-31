@@ -3677,6 +3677,9 @@ void PreparePanel::start_model_preview()
         m_paint_filament_slot = nullptr;
         m_paint_tool_combo = nullptr;
         m_paint_radius = nullptr;
+        m_paint_fill_angle = nullptr;
+        m_paint_overhang_check = nullptr;
+        m_paint_overhang_angle = nullptr;
         m_measurement_points.clear();
         m_preview_camera_override.reset();
         m_camera_view_buttons.clear();
@@ -3714,6 +3717,9 @@ void PreparePanel::start_model_preview()
     m_paint_tool_combo = nullptr;
     m_paint_filament_slot = nullptr;
     m_paint_radius = nullptr;
+    m_paint_fill_angle = nullptr;
+    m_paint_overhang_check = nullptr;
+    m_paint_overhang_angle = nullptr;
     m_measurement_points.clear();
     m_camera_view_buttons.clear();
     m_plate_host->clear();
@@ -3777,6 +3783,9 @@ void PreparePanel::finish_model_preview(ModelPreviewResult result)
     m_paint_tool_combo = nullptr;
     m_paint_filament_slot = nullptr;
     m_paint_radius = nullptr;
+    m_paint_fill_angle = nullptr;
+    m_paint_overhang_check = nullptr;
+    m_paint_overhang_angle = nullptr;
     m_plate_host->removeStyleClass("has-model-viewport");
     if (!result.success) {
         m_model_viewport = nullptr;
@@ -3811,6 +3820,9 @@ void PreparePanel::render_model_preview()
     m_paint_filament_slot = nullptr;
     m_paint_tool_combo = nullptr;
     m_paint_radius = nullptr;
+    m_paint_fill_angle = nullptr;
+    m_paint_overhang_check = nullptr;
+    m_paint_overhang_angle = nullptr;
     m_plate_host->addStyleClass("has-model-viewport");
     auto* camera_controls = add_container(*m_plate_host, "camera-view-controls");
     m_camera_view_buttons.clear();
@@ -4413,7 +4425,12 @@ void PreparePanel::render_paint_controls()
     m_paint_controls->clear();
     m_paint_kind_combo = nullptr;
     m_paint_action_combo = nullptr;
+    m_paint_tool_combo = nullptr;
     m_paint_filament_slot = nullptr;
+    m_paint_radius = nullptr;
+    m_paint_fill_angle = nullptr;
+    m_paint_overhang_check = nullptr;
+    m_paint_overhang_angle = nullptr;
     if (m_viewport_tool != ModelViewport::ViewportTool::paint)
         return;
 
@@ -4466,6 +4483,8 @@ void PreparePanel::render_paint_controls()
         m_paint_tool_mode = m_paint_tool_combo->currentIndex() == 1 ? 1 : 0;
         if (m_paint_radius)
             m_paint_radius->setEnabled(m_paint_tool_mode == 1);
+        if (m_paint_fill_angle)
+            m_paint_fill_angle->setEnabled(m_paint_tool_mode == 0);
         if (m_model_viewport)
             m_model_viewport->set_paint_brush(m_paint_tool_mode == 1);
     });
@@ -4484,6 +4503,45 @@ void PreparePanel::render_paint_controls()
             return;
         }
         m_paint_brush_radius = radius;
+    });
+
+    auto* fill_angle_row = add_container(*card, "paint-row");
+    add_text(*fill_angle_row, "Fill angle (deg)", "transform-label");
+    m_paint_fill_angle = fill_angle_row->addNew<Wt::WLineEdit>(format_number(m_paint_fill_angle_degrees));
+    m_paint_fill_angle->addStyleClass("transform-input paint-fill-angle");
+    m_paint_fill_angle->setAttributeValue("aria-label", "Connected region maximum facet angle in degrees");
+    m_paint_fill_angle->setEnabled(m_paint_tool_mode == 0);
+    m_paint_fill_angle->changed().connect([this]() {
+        double angle = 0.0;
+        if (!parse_decimal_in_range(m_paint_fill_angle->text().toUTF8(), 0.0, 90.0, angle)) {
+            m_notify("Fill angle must be between 0 and 90 degrees.", NoticeKind::error);
+            m_paint_fill_angle->setText(format_number(m_paint_fill_angle_degrees));
+            return;
+        }
+        m_paint_fill_angle_degrees = angle;
+    });
+
+    auto* overhang_row = add_container(*card, "paint-row");
+    m_paint_overhang_check = overhang_row->addNew<Wt::WCheckBox>("Overhang only");
+    m_paint_overhang_check->addStyleClass("travel-toggle paint-overhang-toggle");
+    m_paint_overhang_check->setChecked(m_paint_overhang_only);
+    m_paint_overhang_check->changed().connect([this]() {
+        m_paint_overhang_only = m_paint_overhang_check->isChecked();
+        if (m_paint_overhang_angle)
+            m_paint_overhang_angle->setEnabled(m_paint_overhang_only);
+    });
+    m_paint_overhang_angle = overhang_row->addNew<Wt::WLineEdit>(format_number(m_paint_overhang_angle_degrees));
+    m_paint_overhang_angle->addStyleClass("transform-input paint-overhang-angle");
+    m_paint_overhang_angle->setAttributeValue("aria-label", "Overhang threshold angle in degrees");
+    m_paint_overhang_angle->setEnabled(m_paint_overhang_only);
+    m_paint_overhang_angle->changed().connect([this]() {
+        double angle = 0.0;
+        if (!parse_decimal_in_range(m_paint_overhang_angle->text().toUTF8(), 0.0, 90.0, angle)) {
+            m_notify("Overhang angle must be between 0 and 90 degrees.", NoticeKind::error);
+            m_paint_overhang_angle->setText(format_number(m_paint_overhang_angle_degrees));
+            return;
+        }
+        m_paint_overhang_angle_degrees = angle;
     });
 
     auto* slot_row = add_container(*card, "paint-row");
@@ -4572,6 +4630,23 @@ void PreparePanel::start_model_paint(const std::vector<ModelPickHit>& hits)
         m_notify("Brush radius must be between 0.4 and 8 mm.", NoticeKind::error);
         return;
     }
+    double fill_angle = m_paint_fill_angle_degrees;
+    if (m_paint_fill_angle &&
+        !parse_decimal_in_range(m_paint_fill_angle->text().toUTF8(), 0.0, 90.0, fill_angle)) {
+        m_notify("Fill angle must be between 0 and 90 degrees.", NoticeKind::error);
+        return;
+    }
+    m_paint_fill_angle_degrees = fill_angle;
+    const bool overhang_only = m_paint_overhang_check ? m_paint_overhang_check->isChecked()
+                                                       : m_paint_overhang_only;
+    m_paint_overhang_only = overhang_only;
+    double overhang_angle = m_paint_overhang_angle_degrees;
+    if (overhang_only && m_paint_overhang_angle &&
+        !parse_decimal_in_range(m_paint_overhang_angle->text().toUTF8(), 0.0, 90.0, overhang_angle)) {
+        m_notify("Overhang angle must be between 0 and 90 degrees.", NoticeKind::error);
+        return;
+    }
+    m_paint_overhang_angle_degrees = overhang_angle;
 
     const std::uint64_t plate_id = m_store.active_plate_id();
     const std::vector<ModelFile> models = m_store.models_for_plate(plate_id);
@@ -4588,7 +4663,9 @@ void PreparePanel::start_model_paint(const std::vector<ModelPickHit>& hits)
     request.mode = tool_mode == 1 ? ModelPaintMode::brush : ModelPaintMode::fill;
     request.kind = m_paint_kind;
     request.paint_state = paint_state;
-    request.fill_angle_degrees = 30.0f;
+    request.fill_angle_degrees = static_cast<float>(std::clamp(fill_angle, 0.0, 90.0));
+    request.overhang_only = overhang_only;
+    request.overhang_threshold_degrees = static_cast<float>(std::clamp(overhang_angle, 0.0, 90.0));
     request.brush_radius_mm = static_cast<float>(std::clamp(brush_radius, 0.4, 8.0));
     request.samples.reserve(hits.size());
     for (const ModelPickHit& hit : hits) {

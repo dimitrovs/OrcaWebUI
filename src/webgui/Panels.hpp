@@ -467,11 +467,17 @@ private:
     Wt::WComboBox*               m_paint_tool_combo{nullptr};
     Wt::WLineEdit*               m_paint_filament_slot{nullptr};
     Wt::WLineEdit*               m_paint_radius{nullptr};
+    Wt::WLineEdit*               m_paint_fill_angle{nullptr};
+    Wt::WCheckBox*               m_paint_overhang_check{nullptr};
+    Wt::WLineEdit*               m_paint_overhang_angle{nullptr};
     ModelPaintKind               m_paint_kind{ModelPaintKind::support};
     int                          m_paint_action{0};
     int                          m_paint_filament_slot_value{1};
     int                          m_paint_tool_mode{0};
     double                       m_paint_brush_radius{2.0};
+    double                       m_paint_fill_angle_degrees{30.0};
+    bool                         m_paint_overhang_only{false};
+    double                       m_paint_overhang_angle_degrees{45.0};
     double                       m_brim_ear_radius{4.0};
     std::optional<ModelPickMatrix4> m_preview_camera_override;
     std::vector<ModelPickHit>    m_measurement_points;

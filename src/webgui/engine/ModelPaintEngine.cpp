@@ -147,6 +147,10 @@ ModelPaintResult paint_model_facets(const ModelFile& input, const ModelPaintRequ
                                             ? request.fill_angle_degrees
                                             : 30.0f,
                                         0.0f, 90.0f);
+    const float overhang_angle = std::clamp(std::isfinite(request.overhang_threshold_degrees)
+                                                ? request.overhang_threshold_degrees
+                                                : 45.0f,
+                                            0.0f, 90.0f);
     const float brush_radius = std::clamp(std::isfinite(request.brush_radius_mm)
                                               ? request.brush_radius_mm
                                               : 2.0f,
@@ -215,9 +219,17 @@ ModelPaintResult paint_model_facets(const ModelFile& input, const ModelPaintRequ
             return failure("A painted surface point could not be converted into model space.");
 
         if (request.mode == ModelPaintMode::fill) {
-            part.selector->bucket_fill_select_triangles(
-                local_hit.cast<float>(), static_cast<int>(sample.triangle_index),
-                Slic3r::TriangleSelector::ClippingPlane{}, fill_angle, true, true);
+            if (request.overhang_only) {
+                part.selector->seed_fill_select_triangles(
+                    local_hit.cast<float>(), static_cast<int>(sample.triangle_index),
+                    Slic3r::Transform3d(world_matrix.linear()),
+                    Slic3r::TriangleSelector::ClippingPlane{}, fill_angle, overhang_angle,
+                    Slic3r::Vec3f::UnitZ(), true);
+            } else {
+                part.selector->bucket_fill_select_triangles(
+                    local_hit.cast<float>(), static_cast<int>(sample.triangle_index),
+                    Slic3r::TriangleSelector::ClippingPlane{}, fill_angle, true, true);
+            }
             part.selector->seed_fill_apply_on_triangles(new_state);
         } else {
             const Slic3r::Vec3d local_camera =
@@ -231,7 +243,8 @@ ModelPaintResult paint_model_facets(const ModelFile& input, const ModelPaintRequ
                 Slic3r::TriangleSelector::CursorType::SPHERE, world_matrix,
                 Slic3r::TriangleSelector::ClippingPlane{});
             part.selector->select_patch(static_cast<int>(sample.triangle_index), std::move(cursor), new_state,
-                                        Slic3r::Transform3d(world_matrix.linear()), true, 0.0f,
+                                        Slic3r::Transform3d(world_matrix.linear()), true,
+                                        request.overhang_only ? overhang_angle : 0.0f,
                                         Slic3r::Vec3f::UnitZ());
         }
     }

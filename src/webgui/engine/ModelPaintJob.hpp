@@ -39,6 +39,8 @@ struct ModelPaintRequest
     ModelPaintMode      mode{ModelPaintMode::fill};
     int                 paint_state{1};
     float               fill_angle_degrees{30.0f};
+    bool                overhang_only{false};
+    float               overhang_threshold_degrees{45.0f};
     float               brush_radius_mm{2.0f};
     std::vector<Sample> samples;
 };

@@ -377,9 +377,10 @@ model replacement and feeds preview, slicing, export and project archives. The
 single-volume BBS 3MF loader now also restores fuzzy-skin and painted-modifier
 facets. The Paint tool supports connected-region fill and 0.4–8 mm spherical
 brush strokes; a drag samples rays every few screen pixels and commits one
-native 3MF replacement. Configurable smart-fill angles, overhang-only
-filtering, gap fill, capsule stroke interpolation and section-clipped painting
-are not yet exposed in Wt.
+native 3MF replacement. Fill-angle and overhang-only filtering with an
+adjustable threshold are available for both fill and brush operations. Gap
+fill, capsule stroke interpolation and section-clipped painting are not yet
+exposed in Wt.
 Painted fuzzy skin and support facets still follow the selected profile's
 `fuzzy_skin` and support-generation settings when slicing.
 

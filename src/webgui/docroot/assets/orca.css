@@ -802,7 +802,8 @@ input {
 
 .paint-row .profile-combo,
 .paint-filament-slot,
-.paint-brush-radius {
+.paint-brush-radius,
+.paint-overhang-angle {
     min-width: 140px;
     min-height: 28px;
     padding: 4px 6px;
