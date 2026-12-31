@@ -35,6 +35,7 @@ public:
     };
 
     using PickCallback = std::function<void(ModelPickHit, bool additive)>;
+    using BrushCallback = std::function<void(std::vector<ModelPickHit>)>;
     using MoveCallback = std::function<bool(double x_mm, double y_mm, const ModelPickMatrix4& camera)>;
     using TransformCallback = std::function<bool(double amount, const ModelPickMatrix4& camera)>;
     using FaceCallback = std::function<bool(const ModelPickHit&, const ModelPickMatrix4& camera)>;
@@ -52,6 +53,8 @@ public:
     void set_selection(std::uint64_t focused_model_id, const std::vector<std::uint64_t>& movable_model_ids);
     void set_transform_callbacks(TransformCallback rotate_callback, TransformCallback scale_callback);
     void set_face_callback(FaceCallback face_callback);
+    void set_brush_callback(BrushCallback brush_callback);
+    void set_paint_brush(bool enabled);
     void set_tool(ViewportTool tool);
     void set_move_selected(bool enabled);
     void set_measurement_points(const std::vector<std::array<double, 3>>& points);
@@ -78,8 +81,10 @@ private:
     TransformCallback           m_rotate_callback;
     TransformCallback           m_scale_callback;
     FaceCallback                m_face_callback;
+    BrushCallback               m_brush_callback;
     std::optional<ModelPickMatrix4> m_initial_camera;
     ViewportTool                m_tool{ViewportTool::none};
+    bool                        m_paint_brush{false};
     std::array<double, 3>       m_selection_pivot{0.0, 0.0, 0.0};
     bool                        m_has_selection_pivot{false};
     std::vector<std::array<double, 3>> m_measurement_points;
@@ -95,6 +100,7 @@ private:
     Wt::JSignal<std::string, double, double> m_move_signal;
     Wt::JSignal<std::string, double> m_rotate_signal;
     Wt::JSignal<std::string, double> m_scale_signal;
+    Wt::JSignal<std::string, std::string> m_brush_signal;
     ModelPickMatrix4            m_projection_matrix{};
     int                         m_viewport_width{760};
     int                         m_viewport_height{480};

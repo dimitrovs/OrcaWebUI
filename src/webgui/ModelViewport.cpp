@@ -5,11 +5,14 @@
 #include <Wt/WText.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace orca::web {
@@ -142,7 +145,8 @@ ModelViewport::ModelViewport(std::shared_ptr<const ModelPreviewData> data, std::
       m_pick_signal(this, "pick"),
       m_move_signal(this, "move"),
       m_rotate_signal(this, "rotate"),
-      m_scale_signal(this, "scale")
+      m_scale_signal(this, "scale"),
+      m_brush_signal(this, "brush")
 {
     m_handler_pose = camera_pose(*m_data, m_camera_view);
     update_selection_pivot();
@@ -167,6 +171,43 @@ ModelViewport::ModelViewport(std::shared_ptr<const ModelPreviewData> data, std::
             return;
         }
         m_pick_callback(hit ? *hit : ModelPickHit{}, additive != 0);
+    });
+    m_brush_signal.connect([this](std::string camera, std::string points) {
+        if (!m_data || !m_brush_callback)
+            return;
+        ModelPickMatrix4 camera_values{};
+        if (!parse_camera_matrix(camera, camera_values))
+            return;
+        std::vector<ModelPickHit> hits;
+        std::size_t start = 0;
+        while (start < points.size()) {
+            const std::size_t end = points.find(';', start);
+            const std::string_view item(points.data() + start,
+                                        (end == std::string::npos ? points.size() : end) - start);
+            const std::size_t comma = item.find(',');
+            int x = 0;
+            int y = 0;
+            const auto x_result = comma == std::string_view::npos
+                                      ? std::from_chars(item.data(), item.data() + item.size(), x)
+                                      : std::from_chars(item.data(), item.data() + comma, x);
+            const auto y_result = comma == std::string_view::npos
+                                      ? std::from_chars(item.data(), item.data(), y)
+                                      : std::from_chars(item.data() + comma + 1, item.data() + item.size(), y);
+            if (comma != std::string_view::npos && x_result.ec == std::errc{} &&
+                x_result.ptr == item.data() + comma && y_result.ec == std::errc{} &&
+                y_result.ptr == item.data() + item.size()) {
+                const std::optional<ModelPickHit> hit =
+                    pick_model(*m_data, camera_values, m_projection_matrix, m_viewport_width,
+                               m_viewport_height, x, y);
+                if (hit && hit->modifier_kind == 0)
+                    hits.push_back(*hit);
+            }
+            if (end == std::string::npos)
+                break;
+            start = end + 1;
+        }
+        if (!hits.empty())
+            m_brush_callback(std::move(hits));
     });
     m_move_signal.connect([this](std::string camera, double x_mm, double y_mm) {
         ModelPickMatrix4 camera_values{};
@@ -315,6 +356,21 @@ void ModelViewport::set_transform_callbacks(TransformCallback rotate_callback, T
 void ModelViewport::set_face_callback(FaceCallback face_callback)
 {
     m_face_callback = std::move(face_callback);
+}
+
+void ModelViewport::set_brush_callback(BrushCallback brush_callback)
+{
+    m_brush_callback = std::move(brush_callback);
+}
+
+void ModelViewport::set_paint_brush(bool enabled)
+{
+    if (m_paint_brush == enabled)
+        return;
+    m_paint_brush = enabled;
+    m_handler_dirty = true;
+    if (m_camera_matrix.initialized())
+        repaintGL(Wt::GLClientSideRenderer::UPDATE_GL | Wt::GLClientSideRenderer::PAINT_GL);
 }
 
 void ModelViewport::set_tool(ViewportTool tool)
@@ -537,6 +593,7 @@ void ModelViewport::reset_client_transform()
 void ModelViewport::install_mouse_handler()
 {
     const std::string emit_pick = m_pick_signal.createCall({"matrix.join(',')", "x", "y", "additive"});
+    const std::string emit_brush = m_brush_signal.createCall({"matrix.join(',')", "points"});
     const std::string emit_move = m_move_signal.createCall({"matrix.join(',')", "value[0]", "value[1]"});
     const std::string emit_rotate = m_rotate_signal.createCall({"matrix.join(',')", "value"});
     const std::string emit_scale = m_scale_signal.createCall({"matrix.join(',')", "value"});
@@ -551,6 +608,8 @@ void ModelViewport::install_mouse_handler()
         tool = "measure";
     else if (m_tool == ViewportTool::lay_on_face)
         tool = "lay_on_face";
+    else if (m_tool == ViewportTool::paint && m_paint_brush)
+        tool = "paint_brush";
     std::ostringstream handler;
     handler << R"JS((function(){
 const matrix=)JS" << m_camera_matrix.jsRef()
@@ -570,7 +629,7 @@ const tool=')JS" << tool
 const pivot=[)JS" << number(m_selection_pivot[0]) << "," << number(m_selection_pivot[1]) << ","
             << number(m_selection_pivot[2])
             << R"JS(];
-let delegate=null,target=null,pointer=null,moved=false,drag=null;
+let delegate=null,target=null,pointer=null,moved=false,drag=null,paintStroke=null;
 function begin(x,y){pointer={x:x,y:y};moved=false;}
 function movedTooFar(x,y){if(pointer&&Math.hypot(x-pointer.x,y-pointer.y)>6)moved=true;}
 function canvasPoint(o,clientX,clientY){
@@ -584,6 +643,22 @@ function pick(o,clientX,clientY,additive){
  const p=canvasPoint(o,clientX,clientY);if(!p)return;
  const x=p[0],y=p[1];
  )JS" << emit_pick << R"JS(
+}
+function emitBrush(points){
+ )JS" << emit_brush << R"JS(
+}
+function addPaintPoint(o,clientX,clientY){
+ if(!paintStroke)return;
+ const p=canvasPoint(o,clientX,clientY);if(!p)return;
+ const last=paintStroke[paintStroke.length-1];
+ if(!last||Math.hypot(p[0]-last[0],p[1]-last[1])>=2)paintStroke.push(p);
+}
+function finishPaint(){
+ if(!paintStroke)return false;
+ const points=paintStroke.map(p=>p[0]+','+p[1]).join(';');
+ paintStroke=null;
+ if(points.length)emitBrush(points);
+ return true;
 }
 function multiply(a,b){
  const out=new Array(16).fill(0);
@@ -684,17 +759,20 @@ this.setTarget=function(newTarget){
  if(delegate&&delegate.setTarget)delegate.setTarget(target);
 };
 this.mouseDown=function(o,e){
+ if(tool==='paint_brush'&&e&&e.button===0&&!e.altKey){pointer=null;moved=false;drag=null;paintStroke=[];addPaintPoint(o,e.clientX,e.clientY);return;}
  if(e&&e.button===0&&(tool==='move'||tool==='rotate'||tool==='scale')&&!e.altKey){pointer=null;moved=false;beginTool(o,e.clientX,e.clientY);return;}
  if(e&&e.button===0)begin(e.clientX,e.clientY);
  if(delegate&&delegate.mouseDown)delegate.mouseDown(o,e);
 };
 this.mouseDrag=function(o,e){
+ if(paintStroke){if(e)addPaintPoint(o,e.clientX,e.clientY);return;}
  if(drag){if(e)updateTool(o,e.clientX,e.clientY,e.shiftKey);return;}
  if(e)movedTooFar(e.clientX,e.clientY);
  if(delegate&&delegate.mouseDrag)delegate.mouseDrag(o,e);
 };
 this.mouseMove=function(o,e){if(delegate&&delegate.mouseMove)delegate.mouseMove(o,e);};
 this.mouseUp=function(o,e){
+ if(paintStroke){if(e&&e.button===0)addPaintPoint(o,e.clientX,e.clientY);finishPaint();pointer=null;moved=false;return;}
  if(drag){const didTransform=finishTool(true);if(!didTransform&&e&&e.button===0)pick(o,e.clientX,e.clientY,(e.ctrlKey||e.metaKey)?1:0);return;}
  if(e&&e.button===0&&pointer&&!moved)pick(o,e.clientX,e.clientY,(e.ctrlKey||e.metaKey)?1:0);
  pointer=null;moved=false;
@@ -702,6 +780,10 @@ this.mouseUp=function(o,e){
 };
 this.mouseWheel=function(o,e){if(delegate&&delegate.mouseWheel)delegate.mouseWheel(o,e);};
 this.touchStart=function(o,e){
+ if(tool==='paint_brush'&&e&&e.touches){
+  if(e.touches.length===1&&!paintStroke){const t=e.touches[0];if(drag)finishTool(false);pointer=null;moved=false;paintStroke=[];addPaintPoint(o,t.clientX,t.clientY);return;}
+  if(paintStroke&&e.touches.length!==1){finishPaint();pointer=null;moved=false;}
+ }
  if((tool==='move'||tool==='rotate'||tool==='scale')&&e&&e.touches&&e.touches.length===1&&!e.altKey){
   const t=e.touches[0];pointer=null;moved=false;beginTool(o,t.clientX,t.clientY);return;
  }
@@ -711,6 +793,7 @@ this.touchStart=function(o,e){
  else{pointer=null;moved=true;}
 };
 this.touchMoved=function(o,e){
+ if(paintStroke&&e&&e.touches&&e.touches.length===1){addPaintPoint(o,e.touches[0].clientX,e.touches[0].clientY);return;}
  if(drag&&e){
   if(e.touches&&e.touches.length===1){updateTool(o,e.touches[0].clientX,e.touches[0].clientY,false);return;}
   finishTool(false);if(delegate&&delegate.touchStart)delegate.touchStart(o,e);return;
@@ -719,6 +802,7 @@ this.touchMoved=function(o,e){
  if(e&&e.touches){if(e.touches.length!==1)moved=true;else if(pointer)movedTooFar(e.touches[0].clientX,e.touches[0].clientY);}
 };
 this.touchEnd=function(o,e){
+ if(paintStroke){const t=e&&e.changedTouches&&e.changedTouches.length?e.changedTouches[0]:null;if(t)addPaintPoint(o,t.clientX,t.clientY);finishPaint();pointer=null;moved=false;return;}
  if(drag){
   const finalTouch=e&&e.changedTouches&&e.changedTouches.length?e.changedTouches[0]:null;
   const noTouches=!e||!e.touches||e.touches.length===0;

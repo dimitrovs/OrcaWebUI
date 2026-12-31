@@ -332,7 +332,8 @@ private:
     void configure_paint_action_combo();
     void render_paint_controls();
     void handle_paint_pick(const ModelPickHit& hit);
-    void start_model_paint(const ModelPickHit& hit);
+    void handle_paint_brush(const std::vector<ModelPickHit>& hits);
+    void start_model_paint(const std::vector<ModelPickHit>& hits);
     void finish_model_paint(std::uint64_t generation, ModelPaintResult result);
     void set_brim_type_painted(std::uint64_t model_id, std::size_t object_index);
     void create_model_split_controls(Wt::WContainerWidget* parent, const ModelFile& model,
@@ -463,10 +464,14 @@ private:
     Wt::WContainerWidget*        m_paint_controls{nullptr};
     Wt::WComboBox*               m_paint_kind_combo{nullptr};
     Wt::WComboBox*               m_paint_action_combo{nullptr};
+    Wt::WComboBox*               m_paint_tool_combo{nullptr};
     Wt::WLineEdit*               m_paint_filament_slot{nullptr};
+    Wt::WLineEdit*               m_paint_radius{nullptr};
     ModelPaintKind               m_paint_kind{ModelPaintKind::support};
-    int                          m_paint_action{1};
+    int                          m_paint_action{0};
     int                          m_paint_filament_slot_value{1};
+    int                          m_paint_tool_mode{0};
+    double                       m_paint_brush_radius{2.0};
     double                       m_brim_ear_radius{4.0};
     std::optional<ModelPickMatrix4> m_preview_camera_override;
     std::vector<ModelPickHit>    m_measurement_points;

@@ -366,6 +366,69 @@ TEST_CASE("Native facet painting persists support paint and preview metadata", "
     CHECK_FALSE(fuzzy_volume->supported_facets.empty());
 }
 
+TEST_CASE("Native brush painting applies a stroke across a real model", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelPaintJob::available());
+    TemporaryDirectory temporary;
+    store_cube(temporary.path / "brush.stl", 20.0);
+    const orca::web::ModelFile input =
+        model_file(14, "brush.stl", temporary.path / "brush.stl");
+
+    Slic3r::Model native = load_native_model(input.stored_path);
+    REQUIRE(native.objects.size() == 1);
+    REQUIRE(native.objects.front()->volumes.size() == 1);
+    Slic3r::ModelVolume* volume = native.objects.front()->volumes.front();
+    const Slic3r::Transform3d world =
+        native.objects.front()->instances.front()->get_matrix() * volume->get_matrix();
+    const Slic3r::Vec3d camera = world * Slic3r::Vec3d(10.0, 10.0, 100.0);
+
+    std::vector<std::size_t> top_triangles;
+    for (std::size_t index = 0; index < volume->mesh().its.indices.size() && top_triangles.size() < 2;
+         ++index) {
+        const auto& triangle = volume->mesh().its.indices[index];
+        const Slic3r::Vec3f normal =
+            (volume->mesh().its.vertices[triangle[1]] - volume->mesh().its.vertices[triangle[0]])
+                .cross(volume->mesh().its.vertices[triangle[2]] - volume->mesh().its.vertices[triangle[0]]);
+        if (normal.norm() > 0.0f && normal.normalized().z() > 0.9f)
+            top_triangles.push_back(index);
+    }
+    REQUIRE(top_triangles.size() == 2);
+
+    orca::web::ModelPaintRequest request;
+    request.model_id = input.id;
+    request.kind = orca::web::ModelPaintKind::support;
+    request.mode = orca::web::ModelPaintMode::brush;
+    request.paint_state = 1;
+    request.brush_radius_mm = 4.0f;
+    for (const std::size_t triangle_index : top_triangles) {
+        const auto& triangle = volume->mesh().its.indices[triangle_index];
+        const Slic3r::Vec3d centroid =
+            (volume->mesh().its.vertices[triangle[0]].cast<double>() +
+             volume->mesh().its.vertices[triangle[1]].cast<double>() +
+             volume->mesh().its.vertices[triangle[2]].cast<double>()) /
+            3.0;
+        const Slic3r::Vec3d world_hit = world * centroid;
+        request.samples.push_back({0, 0, 0, triangle_index,
+                                   {world_hit.x(), world_hit.y(), world_hit.z()},
+                                   {camera.x(), camera.y(), camera.z()}});
+    }
+
+    orca::web::ModelPaintJob job;
+    const auto result = run_job<orca::web::ModelPaintResult>([&](auto complete) {
+        return job.start(input, request, temporary.path, "native-brush", std::move(complete));
+    });
+    INFO(result.error);
+    REQUIRE(result.success);
+    REQUIRE(result.modified);
+    Slic3r::Model painted = load_native_model(result.path);
+    Slic3r::ModelVolume* painted_volume = painted.objects.front()->volumes.front();
+    CHECK(painted_volume->supported_facets.has_facets(*painted_volume,
+                                                      Slic3r::EnforcerBlockerType::ENFORCER));
+    CHECK_FALSE(painted_volume->supported_facets
+                    .get_facets(*painted_volume, Slic3r::EnforcerBlockerType::ENFORCER)
+                    .indices.empty());
+}
+
 TEST_CASE("Native simplification reduces a real mesh", "[WebGuiNativeModels]")
 {
     REQUIRE(orca::web::ModelSimplifyJob::available());

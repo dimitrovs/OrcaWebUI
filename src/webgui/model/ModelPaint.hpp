@@ -12,6 +12,12 @@ enum class ModelPaintKind : std::uint8_t
     filament   = 4,
 };
 
+enum class ModelPaintMode : std::uint8_t
+{
+    fill,
+    brush,
+};
+
 inline bool valid_model_paint_kind(ModelPaintKind kind)
 {
     return kind == ModelPaintKind::support || kind == ModelPaintKind::seam ||

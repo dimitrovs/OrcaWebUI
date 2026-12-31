@@ -3675,6 +3675,8 @@ void PreparePanel::start_model_preview()
         m_paint_kind_combo = nullptr;
         m_paint_action_combo = nullptr;
         m_paint_filament_slot = nullptr;
+        m_paint_tool_combo = nullptr;
+        m_paint_radius = nullptr;
         m_measurement_points.clear();
         m_preview_camera_override.reset();
         m_camera_view_buttons.clear();
@@ -3709,7 +3711,9 @@ void PreparePanel::start_model_preview()
     m_paint_controls = nullptr;
     m_paint_kind_combo = nullptr;
     m_paint_action_combo = nullptr;
+    m_paint_tool_combo = nullptr;
     m_paint_filament_slot = nullptr;
+    m_paint_radius = nullptr;
     m_measurement_points.clear();
     m_camera_view_buttons.clear();
     m_plate_host->clear();
@@ -3770,7 +3774,9 @@ void PreparePanel::finish_model_preview(ModelPreviewResult result)
     m_paint_controls = nullptr;
     m_paint_kind_combo = nullptr;
     m_paint_action_combo = nullptr;
+    m_paint_tool_combo = nullptr;
     m_paint_filament_slot = nullptr;
+    m_paint_radius = nullptr;
     m_plate_host->removeStyleClass("has-model-viewport");
     if (!result.success) {
         m_model_viewport = nullptr;
@@ -3803,6 +3809,8 @@ void PreparePanel::render_model_preview()
     m_paint_kind_combo = nullptr;
     m_paint_action_combo = nullptr;
     m_paint_filament_slot = nullptr;
+    m_paint_tool_combo = nullptr;
+    m_paint_radius = nullptr;
     m_plate_host->addStyleClass("has-model-viewport");
     auto* camera_controls = add_container(*m_plate_host, "camera-view-controls");
     m_camera_view_buttons.clear();
@@ -3865,6 +3873,8 @@ void PreparePanel::render_model_preview()
         [this](const ModelPickHit& hit, const ModelPickMatrix4& camera) {
             return commit_viewport_lay_on_face(hit, camera);
         });
+    m_model_viewport->set_brush_callback(
+        [this](std::vector<ModelPickHit> hits) { handle_paint_brush(hits); });
     m_model_viewport->set_selection(m_selected_model_id, m_selected_model_ids);
     if (m_selected_model_ids.empty() && m_viewport_tool != ModelViewport::ViewportTool::measure &&
         m_viewport_tool != ModelViewport::ViewportTool::lay_on_face)
@@ -3874,6 +3884,8 @@ void PreparePanel::render_model_preview()
     if (m_viewport_tool == ModelViewport::ViewportTool::paint && m_selected_model_ids.size() != 1)
         m_viewport_tool = ModelViewport::ViewportTool::none;
     m_model_viewport->set_tool(m_viewport_tool);
+    m_model_viewport->set_paint_brush(m_viewport_tool == ModelViewport::ViewportTool::paint &&
+                                      m_paint_tool_mode == 1);
     m_model_viewport->set_measurement_points({});
     const auto height_bounds = preview_height_bounds(*m_model_preview_data);
     add_section_controls(*camera_controls, height_bounds.first, height_bounds.second, m_section_enabled,
@@ -4408,7 +4420,7 @@ void PreparePanel::render_paint_controls()
     auto* card = add_container(*m_paint_controls, "paint-card");
     add_text(*card, "Facet painting", "paint-title");
     add_text(*card,
-             "Click a visible model surface to fill the connected region with a native OrcaSlicer paint state.",
+             "Click or drag a visible model surface to apply a native OrcaSlicer paint state.",
              "paint-help");
     if (m_selected_model_ids.size() != 1 || m_selected_model_id == 0) {
         add_text(*card, "Select exactly one model to paint its facets.", "paint-help");
@@ -4443,6 +4455,37 @@ void PreparePanel::render_paint_controls()
         m_paint_action = std::max(0, m_paint_action_combo->currentIndex());
     });
 
+    auto* tool_row = add_container(*card, "paint-row");
+    add_text(*tool_row, "Paint tool", "transform-label");
+    m_paint_tool_combo = tool_row->addNew<Wt::WComboBox>();
+    m_paint_tool_combo->addStyleClass("profile-combo paint-tool-combo");
+    m_paint_tool_combo->addItem("Fill connected region");
+    m_paint_tool_combo->addItem("Brush stroke");
+    m_paint_tool_combo->setCurrentIndex(std::clamp(m_paint_tool_mode, 0, 1));
+    m_paint_tool_combo->changed().connect([this]() {
+        m_paint_tool_mode = m_paint_tool_combo->currentIndex() == 1 ? 1 : 0;
+        if (m_paint_radius)
+            m_paint_radius->setEnabled(m_paint_tool_mode == 1);
+        if (m_model_viewport)
+            m_model_viewport->set_paint_brush(m_paint_tool_mode == 1);
+    });
+
+    auto* radius_row = add_container(*card, "paint-row");
+    add_text(*radius_row, "Brush radius (mm)", "transform-label");
+    m_paint_radius = radius_row->addNew<Wt::WLineEdit>(format_number(m_paint_brush_radius));
+    m_paint_radius->addStyleClass("transform-input paint-brush-radius");
+    m_paint_radius->setAttributeValue("aria-label", "Paint brush radius in millimeters");
+    m_paint_radius->setEnabled(m_paint_tool_mode == 1);
+    m_paint_radius->changed().connect([this]() {
+        double radius = 0.0;
+        if (!parse_decimal_in_range(m_paint_radius->text().toUTF8(), 0.4, 8.0, radius)) {
+            m_notify("Brush radius must be between 0.4 and 8 mm.", NoticeKind::error);
+            m_paint_radius->setText(format_number(m_paint_brush_radius));
+            return;
+        }
+        m_paint_brush_radius = radius;
+    });
+
     auto* slot_row = add_container(*card, "paint-row");
     add_text(*slot_row, "Filament slot", "transform-label");
     m_paint_filament_slot = slot_row->addNew<Wt::WLineEdit>(std::to_string(m_paint_filament_slot_value));
@@ -4461,7 +4504,7 @@ void PreparePanel::render_paint_controls()
 
     if (m_model_paint_running || !m_model_paint_status.empty()) {
         auto* status = add_text(*card,
-                                m_model_paint_running ? "Painting the selected surface..." : m_model_paint_status,
+                                m_model_paint_status.empty() ? "Painting the selected surface..." : m_model_paint_status,
                                 "model-arrange-status paint-status");
         if (m_model_paint_status_kind == NoticeKind::error)
             status->addStyleClass("model-arrange-status-error");
@@ -4472,10 +4515,22 @@ void PreparePanel::render_paint_controls()
 
 void PreparePanel::handle_paint_pick(const ModelPickHit& hit)
 {
-    start_model_paint(hit);
+    start_model_paint({hit});
 }
 
-void PreparePanel::start_model_paint(const ModelPickHit& hit)
+void PreparePanel::handle_paint_brush(const std::vector<ModelPickHit>& hits)
+{
+    std::vector<ModelPickHit> filtered;
+    filtered.reserve(hits.size());
+    for (const ModelPickHit& hit : hits) {
+        if (hit.model_id == m_selected_model_id && hit.model_id != 0 && hit.modifier_kind == 0)
+            filtered.push_back(hit);
+    }
+    if (!filtered.empty())
+        start_model_paint(filtered);
+}
+
+void PreparePanel::start_model_paint(const std::vector<ModelPickHit>& hits)
 {
     if (!ModelPaintJob::available()) {
         m_notify("This web build does not include the native facet painting engine.", NoticeKind::error);
@@ -4485,8 +4540,8 @@ void PreparePanel::start_model_paint(const ModelPickHit& hit)
         m_notify("Wait for the current paint operation to finish.", NoticeKind::information);
         return;
     }
-    if (m_selected_model_ids.size() != 1 || m_selected_model_id == 0 || hit.model_id != m_selected_model_id ||
-        hit.modifier_kind != 0) {
+    if (hits.empty() || m_selected_model_ids.size() != 1 || m_selected_model_id == 0 ||
+        hits.front().model_id != m_selected_model_id || hits.front().modifier_kind != 0) {
         m_notify("Click a surface on the selected model to paint its facets.", NoticeKind::information);
         return;
     }
@@ -4509,35 +4564,61 @@ void PreparePanel::start_model_paint(const ModelPickHit& hit)
         paint_state = action_index == 0 ? 1 : action_index == 1 ? 2 : 0;
     }
 
+    int tool_mode = m_paint_tool_combo ? std::clamp(m_paint_tool_combo->currentIndex(), 0, 1) : m_paint_tool_mode;
+    m_paint_tool_mode = tool_mode;
+    double brush_radius = m_paint_brush_radius;
+    if (tool_mode == 1 && m_paint_radius &&
+        !parse_decimal_in_range(m_paint_radius->text().toUTF8(), 0.4, 8.0, brush_radius)) {
+        m_notify("Brush radius must be between 0.4 and 8 mm.", NoticeKind::error);
+        return;
+    }
+
     const std::uint64_t plate_id = m_store.active_plate_id();
     const std::vector<ModelFile> models = m_store.models_for_plate(plate_id);
     const auto model = std::find_if(models.begin(), models.end(), [&](const ModelFile& candidate) {
-        return candidate.id == hit.model_id;
+        return candidate.id == hits.front().model_id;
     });
-    if (model == models.end() || !model->structure_resolved || hit.object_index >= model->objects.size() ||
-        hit.part_index >= model->objects[hit.object_index].parts.size() ||
-        hit.instance_index >= model->objects[hit.object_index].instances.size()) {
+    if (model == models.end() || !model->structure_resolved) {
         m_notify("Wait for the updated model preview before painting.", NoticeKind::information);
         return;
     }
 
     ModelPaintRequest request;
-    request.model_id = hit.model_id;
-    request.object_index = hit.object_index;
-    request.instance_index = hit.instance_index;
-    request.part_index = hit.part_index;
-    request.triangle_index = hit.triangle_index;
-    request.hit_position = hit.position;
+    request.model_id = hits.front().model_id;
+    request.mode = tool_mode == 1 ? ModelPaintMode::brush : ModelPaintMode::fill;
     request.kind = m_paint_kind;
     request.paint_state = paint_state;
     request.fill_angle_degrees = 30.0f;
+    request.brush_radius_mm = static_cast<float>(std::clamp(brush_radius, 0.4, 8.0));
+    request.samples.reserve(hits.size());
+    for (const ModelPickHit& hit : hits) {
+        if (hit.model_id != request.model_id || hit.modifier_kind != 0 ||
+            hit.object_index >= model->objects.size() ||
+            hit.part_index >= model->objects[hit.object_index].parts.size() ||
+            hit.instance_index >= model->objects[hit.object_index].instances.size())
+            continue;
+        request.samples.push_back({hit.object_index, hit.instance_index, hit.part_index, hit.triangle_index,
+                                   hit.position, hit.camera_position});
+    }
+    if (request.samples.empty()) {
+        m_notify("Wait for the updated model preview before painting.", NoticeKind::information);
+        return;
+    }
+    const ModelPaintRequest::Sample& first = request.samples.front();
+    request.object_index = first.object_index;
+    request.instance_index = first.instance_index;
+    request.part_index = first.part_index;
+    request.triangle_index = first.triangle_index;
+    request.hit_position = first.hit_position;
+    request.camera_position = first.camera_position;
 
     const std::uint64_t generation = ++m_model_paint_generation;
     m_model_paint_plate_id = plate_id;
     m_model_paint_input_fingerprint = m_store.slice_fingerprint(plate_id);
-    m_model_paint_model_id = hit.model_id;
+    m_model_paint_model_id = request.model_id;
     m_model_paint_running = true;
-    m_model_paint_status = "Painting the selected surface...";
+    m_model_paint_status = request.mode == ModelPaintMode::brush ? "Painting the brush stroke..."
+                                                                 : "Painting the selected surface...";
     m_model_paint_status_kind = NoticeKind::information;
 
     const std::string session_id = Wt::WApplication::instance()->sessionId();
@@ -4662,6 +4743,8 @@ void PreparePanel::update_model_view_selection()
     if (m_model_viewport) {
         m_model_viewport->set_selection(m_selected_model_id, m_selected_model_ids);
         m_model_viewport->set_tool(m_viewport_tool);
+        m_model_viewport->set_paint_brush(m_viewport_tool == ModelViewport::ViewportTool::paint &&
+                                          m_paint_tool_mode == 1);
     }
     update_viewport_tool_buttons();
     render_brim_ear_controls();
@@ -4719,6 +4802,9 @@ void PreparePanel::toggle_viewport_tool(ModelViewport::ViewportTool tool)
     m_viewport_tool = m_viewport_tool == tool ? ModelViewport::ViewportTool::none : tool;
     if (m_model_viewport)
         m_model_viewport->set_tool(m_viewport_tool);
+    if (m_model_viewport)
+        m_model_viewport->set_paint_brush(m_viewport_tool == ModelViewport::ViewportTool::paint &&
+                                          m_paint_tool_mode == 1);
     if (was_measure && m_viewport_tool != ModelViewport::ViewportTool::measure)
         clear_measurements();
     update_viewport_tool_buttons();

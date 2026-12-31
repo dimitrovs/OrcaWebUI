@@ -23,6 +23,7 @@ struct ModelPickHit
     double        distance{0.0};
     std::array<double, 3> position{};
     std::array<double, 3> normal{};
+    std::array<double, 3> camera_position{};
 };
 
 // Casts a ray through a top-left-origin viewport pixel. Both matrices are

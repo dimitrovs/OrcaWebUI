@@ -245,6 +245,7 @@ std::optional<ModelPickHit> pick_model(const ModelPreviewData& data, const Model
                                     0, range.kind, distance};
         modifier_hit->position = position;
         modifier_hit->normal = normal;
+        modifier_hit->camera_position = ray.origin;
     }
     if (modifier_hit)
         return modifier_hit;
@@ -272,6 +273,7 @@ std::optional<ModelPickHit> pick_model(const ModelPreviewData& data, const Model
         model_hit = hit;
         model_hit->position = position;
         model_hit->normal = normal;
+        model_hit->camera_position = ray.origin;
     }
     return model_hit;
 }

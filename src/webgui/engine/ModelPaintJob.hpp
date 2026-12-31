@@ -12,20 +12,35 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace orca::web {
 
 struct ModelPaintRequest
 {
+    struct Sample
+    {
+        std::size_t           object_index{0};
+        std::size_t           instance_index{0};
+        std::size_t           part_index{0};
+        std::size_t           triangle_index{0};
+        std::array<double, 3> hit_position{0.0, 0.0, 0.0};
+        std::array<double, 3> camera_position{0.0, 0.0, 0.0};
+    };
+
     std::uint64_t       model_id{0};
     std::size_t         object_index{0};
     std::size_t         instance_index{0};
     std::size_t         part_index{0};
     std::size_t         triangle_index{0};
     std::array<double, 3> hit_position{0.0, 0.0, 0.0};
+    std::array<double, 3> camera_position{0.0, 0.0, 0.0};
     ModelPaintKind      kind{ModelPaintKind::support};
+    ModelPaintMode      mode{ModelPaintMode::fill};
     int                 paint_state{1};
     float               fill_angle_degrees{30.0f};
+    float               brush_radius_mm{2.0f};
+    std::vector<Sample> samples;
 };
 
 struct ModelPaintResult

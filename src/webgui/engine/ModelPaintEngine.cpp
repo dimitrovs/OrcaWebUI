@@ -13,6 +13,8 @@
 #include <exception>
 #include <filesystem>
 #include <limits>
+#include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -122,13 +124,33 @@ ModelPaintResult paint_model_facets(const ModelFile& input, const ModelPaintRequ
         return failure("The selected model no longer matches the paint request.");
     if (!valid_model_paint_kind(request.kind) || !valid_paint_state(request.kind, request.paint_state))
         return failure("The selected paint kind or state is invalid.");
-    if (!std::all_of(request.hit_position.begin(), request.hit_position.end(),
-                     [](double value) { return std::isfinite(value) && std::abs(value) <= 1.0e6; }))
-        return failure("The selected surface point is invalid.");
+    if (request.mode != ModelPaintMode::fill && request.mode != ModelPaintMode::brush)
+        return failure("The selected paint mode is invalid.");
+    const auto finite_point = [](const std::array<double, 3>& point) {
+        return std::all_of(point.begin(), point.end(),
+                           [](double value) { return std::isfinite(value) && std::abs(value) <= 1.0e6; });
+    };
+    std::vector<ModelPaintRequest::Sample> samples = request.samples;
+    if (samples.empty()) {
+        ModelPaintRequest::Sample sample;
+        sample.object_index = request.object_index;
+        sample.instance_index = request.instance_index;
+        sample.part_index = request.part_index;
+        sample.triangle_index = request.triangle_index;
+        sample.hit_position = request.hit_position;
+        sample.camera_position = request.camera_position;
+        samples.push_back(sample);
+    }
+    if (samples.size() > 4096)
+        return failure("The paint stroke contains too many surface samples.");
     const float fill_angle = std::clamp(std::isfinite(request.fill_angle_degrees)
                                             ? request.fill_angle_degrees
                                             : 30.0f,
                                         0.0f, 90.0f);
+    const float brush_radius = std::clamp(std::isfinite(request.brush_radius_mm)
+                                              ? request.brush_radius_mm
+                                              : 2.0f,
+                                          0.4f, 8.0f);
 
     Slic3r::Model model;
     try {
@@ -136,45 +158,88 @@ ModelPaintResult paint_model_facets(const ModelFile& input, const ModelPaintRequ
     } catch (const std::exception&) {
         return failure("The selected model file could not be loaded for painting.");
     }
-    if (request.object_index >= model.objects.size())
-        return failure("The selected model object is no longer available.");
     apply_model_primitives(model, input);
     apply_model_transform(model, input.transform);
     apply_model_structure(model, input);
 
-    Slic3r::ModelObject* object = model.objects[request.object_index];
-    if (object == nullptr || request.instance_index >= object->instances.size() ||
-        object->instances[request.instance_index] == nullptr)
-        return failure("The selected model instance is no longer available.");
-    if (request.part_index >= object->volumes.size() || object->volumes[request.part_index] == nullptr)
-        return failure("The selected model part is no longer available.");
+    struct PaintPart
+    {
+        Slic3r::ModelVolume*                     volume{nullptr};
+        Slic3r::FacetsAnnotation*                annotation{nullptr};
+        std::unique_ptr<Slic3r::TriangleSelector> selector;
+    };
+    std::map<std::pair<std::size_t, std::size_t>, PaintPart> parts;
+    const Slic3r::EnforcerBlockerType new_state = blocker_state(request.kind, request.paint_state);
+    for (const ModelPaintRequest::Sample& sample : samples) {
+        if (!finite_point(sample.hit_position) ||
+            (request.mode == ModelPaintMode::brush && !finite_point(sample.camera_position)))
+            return failure("A paint sample contains an invalid surface or camera point.");
+        if (sample.object_index >= model.objects.size())
+            return failure("A painted model object is no longer available.");
+        Slic3r::ModelObject* object = model.objects[sample.object_index];
+        if (object == nullptr || sample.instance_index >= object->instances.size() ||
+            object->instances[sample.instance_index] == nullptr)
+            return failure("A painted model instance is no longer available.");
+        if (sample.part_index >= object->volumes.size() || object->volumes[sample.part_index] == nullptr)
+            return failure("A painted model part is no longer available.");
 
-    Slic3r::ModelVolume* volume = object->volumes[request.part_index];
-    if (volume->mesh().its.indices.empty())
-        return failure("The selected model part contains no paintable triangles.");
-    if (volume->mesh().its.indices.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
-        request.triangle_index >= volume->mesh().its.indices.size())
-        return failure("The selected triangle is no longer part of the model part.");
+        const auto key = std::make_pair(sample.object_index, sample.part_index);
+        auto part_it = parts.find(key);
+        if (part_it == parts.end()) {
+            PaintPart part;
+            part.volume = object->volumes[sample.part_index];
+            if (part.volume->mesh().its.indices.empty())
+                return failure("A painted model part contains no paintable triangles.");
+            if (part.volume->mesh().its.indices.size() >
+                static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                return failure("The selected model part has too many triangles to paint.");
+            part.annotation = facets_for(*part.volume, request.kind);
+            if (part.annotation == nullptr)
+                return failure("The selected paint annotation is unavailable.");
+            part.selector = std::make_unique<Slic3r::TriangleSelector>(part.volume->mesh());
+            part.selector->deserialize(part.annotation->get_data(), false);
+            part_it = parts.emplace(key, std::move(part)).first;
+        }
+        PaintPart& part = part_it->second;
+        if (sample.triangle_index >= part.volume->mesh().its.indices.size())
+            return failure("A painted triangle is no longer part of the model part.");
 
-    Slic3r::FacetsAnnotation* annotation = facets_for(*volume, request.kind);
-    if (annotation == nullptr)
-        return failure("The selected paint annotation is unavailable.");
+        const Slic3r::Transform3d world_matrix =
+            object->instances[sample.instance_index]->get_matrix() * part.volume->get_matrix();
+        const Slic3r::Transform3d inverse = world_matrix.inverse();
+        const Slic3r::Vec3d local_hit =
+            inverse * Slic3r::Vec3d(sample.hit_position[0], sample.hit_position[1], sample.hit_position[2]);
+        if (!std::isfinite(local_hit.x()) || !std::isfinite(local_hit.y()) || !std::isfinite(local_hit.z()) ||
+            std::abs(local_hit.x()) > 1.0e8 || std::abs(local_hit.y()) > 1.0e8 ||
+            std::abs(local_hit.z()) > 1.0e8)
+            return failure("A painted surface point could not be converted into model space.");
 
-    const Slic3r::Transform3d world_matrix =
-        object->instances[request.instance_index]->get_matrix() * volume->get_matrix();
-    const Slic3r::Vec3d local_hit =
-        world_matrix.inverse() * Slic3r::Vec3d(request.hit_position[0], request.hit_position[1],
-                                              request.hit_position[2]);
-    if (!std::isfinite(local_hit.x()) || !std::isfinite(local_hit.y()) || !std::isfinite(local_hit.z()) ||
-        std::abs(local_hit.x()) > 1.0e8 || std::abs(local_hit.y()) > 1.0e8 || std::abs(local_hit.z()) > 1.0e8)
-        return failure("The selected surface point could not be converted into model space.");
+        if (request.mode == ModelPaintMode::fill) {
+            part.selector->bucket_fill_select_triangles(
+                local_hit.cast<float>(), static_cast<int>(sample.triangle_index),
+                Slic3r::TriangleSelector::ClippingPlane{}, fill_angle, true, true);
+            part.selector->seed_fill_apply_on_triangles(new_state);
+        } else {
+            const Slic3r::Vec3d local_camera =
+                inverse * Slic3r::Vec3d(sample.camera_position[0], sample.camera_position[1],
+                                        sample.camera_position[2]);
+            if (!std::isfinite(local_camera.x()) || !std::isfinite(local_camera.y()) ||
+                !std::isfinite(local_camera.z()))
+                return failure("A paint brush camera position could not be converted into model space.");
+            auto cursor = Slic3r::TriangleSelector::SinglePointCursor::cursor_factory(
+                local_hit.cast<float>(), local_camera.cast<float>(), brush_radius,
+                Slic3r::TriangleSelector::CursorType::SPHERE, world_matrix,
+                Slic3r::TriangleSelector::ClippingPlane{});
+            part.selector->select_patch(static_cast<int>(sample.triangle_index), std::move(cursor), new_state,
+                                        Slic3r::Transform3d(world_matrix.linear()), true, 0.0f,
+                                        Slic3r::Vec3f::UnitZ());
+        }
+    }
 
-    Slic3r::TriangleSelector selector(volume->mesh());
-    selector.deserialize(annotation->get_data(), false);
-    selector.bucket_fill_select_triangles(local_hit.cast<float>(), static_cast<int>(request.triangle_index),
-                                          Slic3r::TriangleSelector::ClippingPlane{}, fill_angle, true, true);
-    selector.seed_fill_apply_on_triangles(blocker_state(request.kind, request.paint_state));
-    if (!annotation->set(selector)) {
+    bool modified = false;
+    for (auto& entry : parts)
+        modified = entry.second.annotation->set(*entry.second.selector) || modified;
+    if (!modified) {
         ModelPaintResult result;
         result.success = true;
         result.modified = false;
