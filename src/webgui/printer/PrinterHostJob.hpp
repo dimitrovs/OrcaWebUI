@@ -75,6 +75,34 @@ struct FlashforgeDiscoveryResult
     std::vector<FlashforgeDiscoveredHost> printers;
 };
 
+struct FlashforgeStatusInfo
+{
+    std::string state;
+    std::string printer_name;
+    std::string filename;
+    std::string firmware_version;
+    std::string error_code;
+    double      progress{0.0};
+    double      nozzle_temperature{0.0};
+    double      nozzle_target_temperature{0.0};
+    double      bed_temperature{0.0};
+    double      bed_target_temperature{0.0};
+    double      elapsed_seconds{0.0};
+    double      remaining_seconds{0.0};
+    int         current_layer{0};
+    int         total_layers{0};
+    int         cooling_fan_speed{0};
+    int         chamber_fan_speed{0};
+    int         speed_adjust{100};
+};
+
+struct FlashforgeOperationResult
+{
+    bool                   ok{false};
+    std::string            message;
+    std::optional<FlashforgeStatusInfo> status;
+};
+
 struct FlashforgeUploadOptions
 {
     bool             leveling_before_print{true};
@@ -104,6 +132,12 @@ FlashforgeDiscoveryResult discover_flashforge_hosts(int timeout_ms = 3000,
 bool parse_flashforge_discovery_response(const std::vector<unsigned char>& response,
                                          const std::string& ip_address,
                                          FlashforgeDiscoveredHost& host);
+FlashforgeOperationResult fetch_flashforge_status(const PrinterHostRequest& request);
+FlashforgeOperationResult control_flashforge_job(const PrinterHostRequest& request,
+                                                 const std::string& action);
+FlashforgeOperationResult set_flashforge_temperatures(const PrinterHostRequest& request,
+                                                      int nozzle_temperature, int bed_temperature);
+FlashforgeOperationResult set_flashforge_fan(const PrinterHostRequest& request, int percent);
 bool flashforge_slot_matches_filament(const FlashforgeSlotInfo& slot,
                                       const FlashforgeFilamentInfo& filament);
 std::vector<int> auto_assign_flashforge_slots(const std::vector<FlashforgeFilamentInfo>& filaments,
@@ -191,6 +225,38 @@ public:
     bool running() const;
 
 private:
+    std::thread       m_worker;
+    std::mutex        m_worker_mutex;
+    std::atomic<bool> m_running{false};
+    std::atomic<bool> m_canceled{false};
+};
+
+class FlashforgeControlJob
+{
+public:
+    using CompleteCallback = std::function<void(FlashforgeOperationResult)>;
+
+    FlashforgeControlJob();
+    ~FlashforgeControlJob();
+
+    FlashforgeControlJob(const FlashforgeControlJob&) = delete;
+    FlashforgeControlJob& operator=(const FlashforgeControlJob&) = delete;
+
+    bool start_status(const PrinterHostRequest& request, CompleteCallback complete);
+    bool start_job_action(const PrinterHostRequest& request, std::string action,
+                          CompleteCallback complete);
+    bool start_temperatures(const PrinterHostRequest& request, int nozzle_temperature,
+                            int bed_temperature, CompleteCallback complete);
+    bool start_fan(const PrinterHostRequest& request, int percent, CompleteCallback complete);
+
+    void cancel();
+    void cancel_and_wait();
+    bool running() const;
+
+private:
+    using Work = std::function<FlashforgeOperationResult()>;
+    bool start(Work work, CompleteCallback complete);
+
     std::thread       m_worker;
     std::mutex        m_worker_mutex;
     std::atomic<bool> m_running{false};

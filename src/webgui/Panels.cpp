@@ -10038,14 +10038,17 @@ PrinterHostType printer_host_from_combo_index(int index)
     }
 }
 
-bool printer_host_has_status_monitoring(PrinterHostType host)
+bool printer_host_has_status_monitoring(const PrinterConnection& connection)
 {
-    return host == PrinterHostType::moonraker || host == PrinterHostType::octoprint;
+    return connection.host == PrinterHostType::moonraker ||
+           connection.host == PrinterHostType::octoprint ||
+           (connection.host == PrinterHostType::flashforge &&
+            !connection.serial_number.empty() && !connection.api_key.empty());
 }
 
-bool printer_host_has_direct_job_control(PrinterHostType host)
+bool printer_host_has_direct_job_control(const PrinterConnection& connection)
 {
-    return host == PrinterHostType::moonraker || host == PrinterHostType::octoprint;
+    return printer_host_has_status_monitoring(connection);
 }
 
 } // namespace
@@ -10323,7 +10326,7 @@ DevicePanel::DevicePanel(SessionStore& store, ProjectSettings& project_settings,
     m_status_timer->setInterval(std::chrono::seconds(saved.status_refresh_seconds));
     m_status_timer->timeout().connect([this]() {
         if (m_status_auto_refresh->isChecked() && m_ready && m_request == Request::none &&
-            printer_host_has_status_monitoring(m_settings.snapshot().host))
+            printer_host_has_status_monitoring(m_settings.snapshot()))
             refresh_status();
     });
     m_status_auto_refresh->changed().connect([this]() {
@@ -10448,13 +10451,15 @@ DevicePanel::DevicePanel(SessionStore& store, ProjectSettings& project_settings,
 DevicePanel::~DevicePanel()
 {
     m_alive->store(false, std::memory_order_release);
+    const bool flashforge_control_pending = m_flashforge_control_job.running();
     m_printer_job.cancel_and_wait();
     m_flashforge_job.cancel_and_wait();
     m_flashforge_discovery_job.cancel_and_wait();
+    m_flashforge_control_job.cancel_and_wait();
     m_client_connection.disconnect();
     if (m_request != Request::none && m_request != Request::test_connection &&
         m_request != Request::upload_gcode && m_request != Request::flashforge_prepare &&
-        m_request != Request::flashforge_discovery)
+        m_request != Request::flashforge_discovery && !flashforge_control_pending)
         m_updates.release();
     m_client.abort();
 }
@@ -10534,13 +10539,17 @@ void DevicePanel::update_host_controls()
         m_status_detail->setText(std::string("Enter a ") + printer_host_name(host_type) + " address to test the connection.");
 
     const bool moonraker = host_type == PrinterHostType::moonraker;
-    for (Wt::WContainerWidget* host_card : {m_monitor_controls, m_motion_actions, m_console_host, m_queue_card,
+    const bool flashforge_local = host_type == PrinterHostType::flashforge &&
+                                  !connection.serial_number.empty() && !connection.api_key.empty();
+    if (m_monitor_controls)
+        m_monitor_controls->setHidden(!moonraker && !flashforge_local);
+    for (Wt::WContainerWidget* host_card : {m_motion_actions, m_console_host, m_queue_card,
                                             m_history_card, m_webcam_card}) {
         if (host_card)
             host_card->setHidden(!moonraker);
     }
-    const bool has_status = printer_host_has_status_monitoring(host_type);
-    const bool has_job_control = printer_host_has_direct_job_control(host_type);
+    const bool has_status = printer_host_has_status_monitoring(connection);
+    const bool has_job_control = printer_host_has_direct_job_control(connection);
     if (m_refresh_button)
         m_refresh_button->setHidden(!has_status);
     if (m_status_auto_refresh)
@@ -10623,6 +10632,7 @@ void DevicePanel::finish_test_connection(PrinterHostResult result)
     m_print_state.clear();
     connection.ready = true;
     m_settings.set(connection);
+    update_host_controls();
     reset_monitor();
     show_status(true, std::string(printer_host_name(connection.host)) + " reachable",
                 result.message);
@@ -10796,6 +10806,128 @@ void DevicePanel::select_flashforge_discovery(int index)
     update_print_actions();
 }
 
+void DevicePanel::refresh_flashforge_status()
+{
+    const PrinterConnection connection = m_settings.snapshot();
+    if (!m_ready || connection.host != PrinterHostType::flashforge || connection.endpoint.empty() ||
+        connection.serial_number.empty() || connection.api_key.empty() || m_request != Request::none)
+        return;
+
+    m_request = Request::refresh_status;
+    m_request_host = PrinterHostType::flashforge;
+    set_busy(true);
+    show_status(false, "Refreshing Flashforge status",
+                "The server is reading temperature, progress and layer information from the local API.");
+    const std::string session_id = Wt::WApplication::instance()->sessionId();
+    const auto alive = m_alive;
+    auto* updates = &m_updates;
+    m_updates.acquire();
+    const bool started = m_flashforge_control_job.start_status(
+        {connection.host, connection.endpoint, connection.api_key, connection.serial_number},
+        [this, alive, session_id, updates](FlashforgeOperationResult result) {
+            post_to_session(session_id, alive,
+                            [this, result = std::move(result)]() mutable {
+                                finish_flashforge_operation(std::move(result));
+                            },
+                            [updates]() { updates->release(); });
+        });
+    if (!started) {
+        m_request = Request::none;
+        m_updates.release();
+        set_busy(false);
+        show_status(false, "Flashforge status could not start", "Another printer backend request is running.");
+    }
+}
+
+void DevicePanel::start_flashforge_job_action(Request operation, const std::string& action,
+                                              const char* status_title)
+{
+    const PrinterConnection connection = m_settings.snapshot();
+    if (!m_ready || connection.host != PrinterHostType::flashforge || connection.endpoint.empty() ||
+        connection.serial_number.empty() || connection.api_key.empty() || m_request != Request::none)
+        return;
+
+    m_request = operation;
+    m_request_host = PrinterHostType::flashforge;
+    set_busy(true);
+    show_status(true, status_title, "Sending the command through the server-side Flashforge local API client.");
+    const std::string session_id = Wt::WApplication::instance()->sessionId();
+    const auto alive = m_alive;
+    auto* updates = &m_updates;
+    m_updates.acquire();
+    const bool started = m_flashforge_control_job.start_job_action(
+        {connection.host, connection.endpoint, connection.api_key, connection.serial_number}, action,
+        [this, alive, session_id, updates](FlashforgeOperationResult result) {
+            post_to_session(session_id, alive,
+                            [this, result = std::move(result)]() mutable {
+                                finish_flashforge_operation(std::move(result));
+                            },
+                            [updates]() { updates->release(); });
+        });
+    if (!started) {
+        m_request = Request::none;
+        m_updates.release();
+        set_busy(false);
+        show_status(false, "Flashforge command could not start", "Another printer backend request is running.");
+    }
+}
+
+void DevicePanel::finish_flashforge_operation(FlashforgeOperationResult result)
+{
+    const Request operation = m_request;
+    m_request = Request::none;
+    if (!result.ok) {
+        set_busy(false);
+        show_status(false, operation == Request::refresh_status ? "Flashforge status unavailable"
+                                                               : "Flashforge command failed",
+                    result.message);
+        return;
+    }
+
+    if (operation == Request::refresh_status) {
+        if (!result.status) {
+            show_status(false, "Flashforge status unavailable", result.message);
+            return;
+        }
+        const FlashforgeStatusInfo& status = *result.status;
+        m_print_state = status.state;
+        if (m_nozzle_temperature)
+            m_nozzle_temperature->setText(format_number(status.nozzle_temperature) + " / " +
+                                          format_number(status.nozzle_target_temperature) + " C");
+        if (m_bed_temperature)
+            m_bed_temperature->setText(format_number(status.bed_temperature) + " / " +
+                                       format_number(status.bed_target_temperature) + " C");
+        if (m_fan_speed)
+            m_fan_speed->setText(std::to_string(status.cooling_fan_speed) + "%");
+        if (m_job_time)
+            m_job_time->setText(format_duration(status.elapsed_seconds));
+        if (m_job_progress)
+            m_job_progress->setText(format_number(std::clamp(status.progress * 100.0, 0.0, 100.0)) + "%");
+        if (m_last_updated)
+            m_last_updated->setText("Last updated " + current_utc_time() + " UTC");
+        std::string detail = "Printer state: " + (status.state.empty() ? std::string("unknown") : status.state);
+        if (!status.filename.empty())
+            detail += " File: " + status.filename;
+        if (status.total_layers > 0)
+            detail += " Layer: " + std::to_string(status.current_layer) + "/" +
+                      std::to_string(status.total_layers);
+        if (!status.error_code.empty())
+            detail += " Error: " + status.error_code;
+        set_busy(false);
+        show_status(true, "Flashforge printer status", detail);
+        return;
+    }
+
+    if (operation == Request::pause_print)
+        m_print_state = "paused";
+    else if (operation == Request::resume_print)
+        m_print_state = "printing";
+    else if (operation == Request::cancel_print)
+        m_print_state = "canceling";
+    set_busy(false);
+    show_status(true, "Flashforge command accepted", result.message);
+}
+
 void DevicePanel::finish_flashforge_preparation(FlashforgePrepareResult result, bool for_upload,
                                                 std::uint64_t profile_revision)
 {
@@ -10951,7 +11083,11 @@ void DevicePanel::refresh_status()
     const PrinterConnection connection = m_settings.snapshot();
     if (connection.endpoint.empty())
         return;
-    if (!printer_host_has_status_monitoring(connection.host)) {
+    if (connection.host == PrinterHostType::flashforge) {
+        refresh_flashforge_status();
+        return;
+    }
+    if (!printer_host_has_status_monitoring(connection)) {
         show_status(m_ready, "Live monitoring unavailable",
                     std::string(printer_host_name(connection.host)) +
                         " connection tests and uploads use OrcaSlicer's upstream print host client; live status is not yet available in the web panel.");
@@ -11126,8 +11262,12 @@ void DevicePanel::pause_print()
 {
     const PrinterConnection connection = m_settings.snapshot();
     if (!m_ready || connection.endpoint.empty() || m_request != Request::none ||
-        !printer_host_has_direct_job_control(connection.host))
+        !printer_host_has_direct_job_control(connection))
         return;
+    if (connection.host == PrinterHostType::flashforge) {
+        start_flashforge_job_action(Request::pause_print, "pause", "Pausing Flashforge print");
+        return;
+    }
     Wt::Http::Message request;
     if (!connection.api_key.empty())
         request.setHeader("X-Api-Key", connection.api_key);
@@ -11156,8 +11296,12 @@ void DevicePanel::cancel_print()
 {
     const PrinterConnection connection = m_settings.snapshot();
     if (!m_ready || connection.endpoint.empty() || m_request != Request::none ||
-        !printer_host_has_direct_job_control(connection.host))
+        !printer_host_has_direct_job_control(connection))
         return;
+    if (connection.host == PrinterHostType::flashforge) {
+        start_flashforge_job_action(Request::cancel_print, "cancel", "Canceling Flashforge print");
+        return;
+    }
     Wt::Http::Message request;
     if (!connection.api_key.empty())
         request.setHeader("X-Api-Key", connection.api_key);
@@ -11187,8 +11331,12 @@ void DevicePanel::resume_print()
 {
     const PrinterConnection connection = m_settings.snapshot();
     if (!m_ready || connection.endpoint.empty() || m_request != Request::none ||
-        !printer_host_has_direct_job_control(connection.host))
+        !printer_host_has_direct_job_control(connection))
         return;
+    if (connection.host == PrinterHostType::flashforge) {
+        start_flashforge_job_action(Request::resume_print, "resume", "Resuming Flashforge print");
+        return;
+    }
     Wt::Http::Message request;
     if (!connection.api_key.empty())
         request.setHeader("X-Api-Key", connection.api_key);
@@ -11226,6 +11374,34 @@ void DevicePanel::set_temperatures()
                     "Use whole-number nozzle and bed temperatures within the supported range.");
         return;
     }
+    if (connection.host == PrinterHostType::flashforge) {
+        m_request = Request::set_temperatures;
+        m_request_host = PrinterHostType::flashforge;
+        set_busy(true);
+        show_status(true, "Setting Flashforge temperatures",
+                    "Sending target temperatures through the server-side local API client.");
+        const std::string session_id = Wt::WApplication::instance()->sessionId();
+        const auto alive = m_alive;
+        auto* updates = &m_updates;
+        m_updates.acquire();
+        const bool started = m_flashforge_control_job.start_temperatures(
+            {connection.host, connection.endpoint, connection.api_key, connection.serial_number},
+            nozzle, bed,
+            [this, alive, session_id, updates](FlashforgeOperationResult result) {
+                post_to_session(session_id, alive,
+                                [this, result = std::move(result)]() mutable {
+                                    finish_flashforge_operation(std::move(result));
+                                },
+                                [updates]() { updates->release(); });
+            });
+        if (!started) {
+            m_request = Request::none;
+            m_updates.release();
+            set_busy(false);
+            show_status(false, "Temperature request could not start", "Another printer backend request is running.");
+        }
+        return;
+    }
     const std::string script = "M104 S" + std::to_string(nozzle) + "\\nM140 S" + std::to_string(bed);
     send_gcode_script(script, Request::set_temperatures, "Setting temperatures");
 }
@@ -11238,6 +11414,34 @@ void DevicePanel::set_fan()
     int percentage = 0;
     if (!parse_whole_number(m_fan_target->text().toUTF8(), 0, 100, percentage)) {
         show_status(m_ready, "Fan target is invalid", "Use a whole-number fan speed from 0 to 100%.");
+        return;
+    }
+    if (connection.host == PrinterHostType::flashforge) {
+        m_request = Request::set_fan;
+        m_request_host = PrinterHostType::flashforge;
+        set_busy(true);
+        show_status(true, "Setting Flashforge fan speed",
+                    "Sending the part-cooling fan target through the server-side local API client.");
+        const std::string session_id = Wt::WApplication::instance()->sessionId();
+        const auto alive = m_alive;
+        auto* updates = &m_updates;
+        m_updates.acquire();
+        const bool started = m_flashforge_control_job.start_fan(
+            {connection.host, connection.endpoint, connection.api_key, connection.serial_number},
+            percentage,
+            [this, alive, session_id, updates](FlashforgeOperationResult result) {
+                post_to_session(session_id, alive,
+                                [this, result = std::move(result)]() mutable {
+                                    finish_flashforge_operation(std::move(result));
+                                },
+                                [updates]() { updates->release(); });
+            });
+        if (!started) {
+            m_request = Request::none;
+            m_updates.release();
+            set_busy(false);
+            show_status(false, "Fan request could not start", "Another printer backend request is running.");
+        }
         return;
     }
     const int pwm = (percentage * 255 + 50) / 100;
@@ -11859,17 +12063,17 @@ void DevicePanel::update_print_actions()
         return;
     if (m_host_combo)
         m_host_combo->enable();
-    const PrinterHostType host_type = m_settings.snapshot().host;
+    const PrinterConnection connection = m_settings.snapshot();
+    const PrinterHostType host_type = connection.host;
     const bool moonraker = host_type == PrinterHostType::moonraker;
-    const bool has_status = printer_host_has_status_monitoring(host_type);
-    const bool has_job_control = printer_host_has_direct_job_control(host_type);
+    const bool has_status = printer_host_has_status_monitoring(connection);
+    const bool has_job_control = printer_host_has_direct_job_control(connection);
     m_test_button->enable();
     m_use_gcode_button->enable();
     if (m_ready && has_status)
         m_refresh_button->enable();
     else
         m_refresh_button->disable();
-    const PrinterConnection connection = m_settings.snapshot();
     if (m_flashforge_discover_button) {
         if (host_type == PrinterHostType::flashforge && m_request == Request::none &&
             !m_flashforge_discovery_job.running())
@@ -11901,6 +12105,13 @@ void DevicePanel::update_print_actions()
         m_refresh_webcam_button->enable();
     else
         m_refresh_webcam_button->disable();
+    const bool flashforge_local = host_type == PrinterHostType::flashforge &&
+                                  !connection.serial_number.empty() && !connection.api_key.empty();
+    const bool monitor_actions = m_ready && (moonraker || flashforge_local);
+    if (m_set_temperatures_button)
+        m_set_temperatures_button->setEnabled(monitor_actions);
+    if (m_set_fan_button)
+        m_set_fan_button->setEnabled(monitor_actions);
     const bool has_queue = m_ready && moonraker && !m_queue_ids.empty();
     if (has_queue) {
         m_start_queue_button->enable();
@@ -11928,18 +12139,22 @@ void DevicePanel::update_print_actions()
         m_cancel_button->enable();
     else
         m_cancel_button->disable();
-    if (m_ready && moonraker) {
+    if (monitor_actions) {
         m_nozzle_target->enable();
         m_bed_target->enable();
         m_fan_target->enable();
-        m_console_command->enable();
     } else {
         m_nozzle_target->disable();
         m_bed_target->disable();
         m_fan_target->disable();
-        m_console_command->disable();
     }
+    if (m_ready && moonraker)
+        m_console_command->enable();
+    else
+        m_console_command->disable();
     for (Wt::WPushButton* button : m_monitor_command_buttons) {
+        if (button == m_set_temperatures_button || button == m_set_fan_button)
+            continue;
         if (m_ready && moonraker)
             button->enable();
         else

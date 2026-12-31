@@ -165,6 +165,30 @@ bool try_parse_json_int(const json& value, int& out)
     return false;
 }
 
+bool try_parse_json_double(const json& value, double& out)
+{
+    try {
+        if (value.is_number()) {
+            out = value.get<double>();
+            return true;
+        }
+        if (value.is_string()) {
+            std::string text = value.get<std::string>();
+            boost::trim(text);
+            if (text.empty())
+                return false;
+            std::size_t pos = 0;
+            const double parsed = std::stod(text, &pos);
+            if (pos == text.size()) {
+                out = parsed;
+                return true;
+            }
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
 bool validate_local_api_response(const std::string& response_body, wxString& error_msg)
 {
     const auto parsed = json::parse(response_body, nullptr, false, true);
@@ -581,6 +605,137 @@ bool Flashforge::fetch_material_slots(std::vector<FlashforgeMaterialSlot>& slots
     }
 
     return true;
+}
+
+bool Flashforge::fetch_status(FlashforgeStatus& status, wxString& msg) const
+{
+    if (m_serial_number.empty() || m_check_code.empty()) {
+        msg = _(L("Flashforge local API requires both serial number and access code."));
+        return false;
+    }
+
+    std::string body;
+    if (!request_local_api_json("detail", json{{"serialNumber", m_serial_number}, {"checkCode", m_check_code}}.dump(), body, msg))
+        return false;
+    if (!parse_status(body, status)) {
+        msg = _(L("Flashforge returned an invalid JSON response."));
+        return false;
+    }
+    return true;
+}
+
+bool Flashforge::parse_status(const std::string& body, FlashforgeStatus& status)
+{
+    const auto parsed = json::parse(body, nullptr, false, true);
+    if (parsed.is_discarded() || !parsed.is_object())
+        return false;
+
+    int code = 0;
+    if (parsed.contains("code") && try_parse_json_int(parsed["code"], code) && code != 0)
+        return false;
+    if (!parsed.contains("detail") || !parsed["detail"].is_object())
+        return false;
+
+    const auto& detail = parsed["detail"];
+    const auto string_value = [&detail](const char* key, std::string& output) {
+        const auto it = detail.find(key);
+        if (it == detail.end() || it->is_null())
+            return;
+        if (it->is_string())
+            output = it->get<std::string>();
+    };
+    const auto double_value = [&detail](const char* key, double& output) {
+        const auto it = detail.find(key);
+        if (it != detail.end())
+            try_parse_json_double(*it, output);
+    };
+    const auto int_value = [&detail](const char* key, int& output) {
+        const auto it = detail.find(key);
+        if (it != detail.end())
+            try_parse_json_int(*it, output);
+    };
+
+    status = {};
+    string_value("status", status.state);
+    boost::algorithm::to_lower(status.state);
+    string_value("name", status.printer_name);
+    string_value("printFileName", status.filename);
+    string_value("firmwareVersion", status.firmware_version);
+    string_value("errorCode", status.error_code);
+    double_value("printProgress", status.progress);
+    if (status.progress > 1.0)
+        status.progress /= 100.0;
+    status.progress = std::clamp(status.progress, 0.0, 1.0);
+
+    if (detail.contains("rightTemp") || detail.contains("rightTargetTemp")) {
+        double_value("rightTemp", status.nozzle_temperature);
+        double_value("rightTargetTemp", status.nozzle_target_temperature);
+    } else {
+        double_value("leftTemp", status.nozzle_temperature);
+        double_value("leftTargetTemp", status.nozzle_target_temperature);
+    }
+    double_value("platTemp", status.bed_temperature);
+    double_value("platTargetTemp", status.bed_target_temperature);
+    double_value("printDuration", status.elapsed_seconds);
+    double_value("estimatedTime", status.remaining_seconds);
+    int_value("printLayer", status.current_layer);
+    int_value("targetPrintLayer", status.total_layers);
+    int_value("coolingFanSpeed", status.cooling_fan_speed);
+    int_value("chamberFanSpeed", status.chamber_fan_speed);
+    int_value("printSpeedAdjust", status.speed_adjust);
+    status.cooling_fan_speed = std::clamp(status.cooling_fan_speed, 0, 100);
+    status.chamber_fan_speed = std::clamp(status.chamber_fan_speed, 0, 100);
+    return true;
+}
+
+bool Flashforge::send_local_control(const std::string& command, const std::string& arguments,
+                                    wxString& msg) const
+{
+    if (m_serial_number.empty() || m_check_code.empty()) {
+        msg = _(L("Flashforge local API requires both serial number and access code."));
+        return false;
+    }
+    const auto args = json::parse(arguments, nullptr, false, true);
+    if (args.is_discarded()) {
+        msg = _(L("Flashforge returned an invalid JSON response."));
+        return false;
+    }
+    const json body{{"serialNumber", m_serial_number},
+                    {"checkCode", m_check_code},
+                    {"payload", {{"cmd", command}, {"args", args}}}};
+    std::string response;
+    return request_local_api_json("control", body.dump(), response, msg);
+}
+
+bool Flashforge::set_job_control(const std::string& action, wxString& msg) const
+{
+    const std::string api_action = action == "resume" ? "continue" : action;
+    if (api_action != "pause" && api_action != "continue" && api_action != "cancel") {
+        msg = _(L("Unsupported Flashforge job action."));
+        return false;
+    }
+    return send_local_control("jobCtl_cmd",
+                              json{{"jobID", ""}, {"action", api_action}}.dump(), msg);
+}
+
+bool Flashforge::set_temperatures(int nozzle_temperature, int bed_temperature, wxString& msg) const
+{
+    if (nozzle_temperature < 0 || nozzle_temperature > 500 || bed_temperature < 0 || bed_temperature > 300) {
+        msg = _(L("Flashforge target temperatures are outside the supported range."));
+        return false;
+    }
+    return send_local_control(
+        "temperatureCtl_cmd",
+        json{{"rightNozzle", nozzle_temperature}, {"platform", bed_temperature}}.dump(), msg);
+}
+
+bool Flashforge::set_fan(int percent, wxString& msg) const
+{
+    if (percent < 0 || percent > 100) {
+        msg = _(L("Flashforge fan speed must be between 0 and 100 percent."));
+        return false;
+    }
+    return send_local_control("printerCtl_cmd", json{{"coolingFan", percent}}.dump(), msg);
 }
 
 bool Flashforge::parse_material_slots(const std::string& body, std::vector<FlashforgeMaterialSlot>& slots, bool* supports_material_station)

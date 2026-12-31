@@ -11,6 +11,7 @@
 #include <boost/asio/write.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -310,7 +311,9 @@ std::string flashair_response(const HttpRequest& request)
 std::string flashforge_response(const HttpRequest& request)
 {
     if (request.method == "POST" && request.target == "/detail")
-        return R"({"code":0,"detail":{"serialNumber":"FF-SERIAL","checkCode":true,"hasMatlStation":1,"matlStationInfo":{"slotCnt":2,"slotInfos":[{"slotId":1,"hasFilament":1,"materialName":"PLA","materialColor":"#FF0000"},{"slotId":2,"hasFilament":1,"materialName":"PETG","materialColor":"#00FF00"}]}}})";
+        return R"({"code":0,"detail":{"serialNumber":"FF-SERIAL","checkCode":true,"hasMatlStation":1,"status":"printing","name":"Adventurer 5M Pro","printFileName":"demo.gcode","firmwareVersion":"v3.2.7","errorCode":"","printProgress":0.45,"rightTemp":209,"rightTargetTemp":210,"platTemp":58,"platTargetTemp":60,"printDuration":1800,"estimatedTime":3600,"printLayer":50,"targetPrintLayer":100,"coolingFanSpeed":25,"chamberFanSpeed":10,"printSpeedAdjust":110,"matlStationInfo":{"slotCnt":2,"slotInfos":[{"slotId":1,"hasFilament":1,"materialName":"PLA","materialColor":"#FF0000"},{"slotId":2,"hasFilament":1,"materialName":"PETG","materialColor":"#00FF00"}]}}})";
+    if (request.method == "POST" && request.target == "/control")
+        return R"({"code":0,"message":"Success"})";
     if (request.method == "POST" && request.target == "/uploadGcode")
         return R"({"code":0,"message":"ok"})";
     throw std::runtime_error("Unexpected Flashforge request: " + request.method + " " + request.target);
@@ -665,6 +668,51 @@ TEST_CASE("Flashforge LAN discovery parses native printer replies", "[WebGuiPrin
     std::vector<unsigned char> empty_name(0xC4, '\0');
     CHECK_FALSE(orca::web::parse_flashforge_discovery_response(
         empty_name, "192.168.1.42", host));
+}
+
+TEST_CASE("Flashforge local API reads status and sends server-side controls", "[WebGuiPrinter]")
+{
+    LoopbackHostServer server(4, flashforge_response, 8898);
+    const orca::web::PrinterHostRequest request{
+        orca::web::PrinterHostType::flashforge, "http://127.0.0.1", "ff-check-code", "ff-serial"};
+
+    const orca::web::FlashforgeOperationResult status = orca::web::fetch_flashforge_status(request);
+    REQUIRE(status.ok);
+    REQUIRE(status.status.has_value());
+    CHECK(status.status->state == "printing");
+    CHECK(status.status->printer_name == "Adventurer 5M Pro");
+    CHECK(status.status->filename == "demo.gcode");
+    CHECK_THAT(status.status->progress, Catch::Matchers::WithinAbs(0.45, 1e-9));
+    CHECK_THAT(status.status->nozzle_temperature, Catch::Matchers::WithinAbs(209.0, 1e-9));
+    CHECK_THAT(status.status->nozzle_target_temperature, Catch::Matchers::WithinAbs(210.0, 1e-9));
+    CHECK_THAT(status.status->bed_temperature, Catch::Matchers::WithinAbs(58.0, 1e-9));
+    CHECK_THAT(status.status->bed_target_temperature, Catch::Matchers::WithinAbs(60.0, 1e-9));
+    CHECK_THAT(status.status->elapsed_seconds, Catch::Matchers::WithinAbs(1800.0, 1e-9));
+    CHECK_THAT(status.status->remaining_seconds, Catch::Matchers::WithinAbs(3600.0, 1e-9));
+    CHECK(status.status->current_layer == 50);
+    CHECK(status.status->total_layers == 100);
+    CHECK(status.status->cooling_fan_speed == 25);
+    CHECK(status.status->chamber_fan_speed == 10);
+    CHECK(status.status->speed_adjust == 110);
+
+    CHECK(orca::web::control_flashforge_job(request, "pause").ok);
+    CHECK(orca::web::set_flashforge_temperatures(request, 215, 65).ok);
+    CHECK(orca::web::set_flashforge_fan(request, 40).ok);
+
+    const auto requests = server.wait();
+    REQUIRE(requests.size() == 4);
+    CHECK(requests[0].target == "/detail");
+    CHECK(requests[1].target == "/control");
+    const nlohmann::json pause = nlohmann::json::parse(requests[1].body);
+    CHECK(pause.at("payload").at("cmd") == "jobCtl_cmd");
+    CHECK(pause.at("payload").at("args").at("action") == "pause");
+    const nlohmann::json temperatures = nlohmann::json::parse(requests[2].body);
+    CHECK(temperatures.at("payload").at("cmd") == "temperatureCtl_cmd");
+    CHECK(temperatures.at("payload").at("args").at("rightNozzle") == 215);
+    CHECK(temperatures.at("payload").at("args").at("platform") == 65);
+    const nlohmann::json fan = nlohmann::json::parse(requests[3].body);
+    CHECK(fan.at("payload").at("cmd") == "printerCtl_cmd");
+    CHECK(fan.at("payload").at("args").at("coolingFan") == 40);
 }
 
 TEST_CASE("Flashforge material planning matches native send dialog", "[WebGuiPrinter]")

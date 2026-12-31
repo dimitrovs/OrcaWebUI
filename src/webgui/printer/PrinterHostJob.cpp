@@ -408,6 +408,100 @@ bool parse_flashforge_discovery_response(const std::vector<unsigned char>& respo
     return true;
 }
 
+namespace {
+
+std::unique_ptr<Slic3r::Flashforge> make_flashforge_host(const PrinterHostRequest& request,
+                                                        FlashforgeOperationResult& result)
+{
+    auto host = make_print_host(request);
+    auto* flashforge = dynamic_cast<Slic3r::Flashforge*>(host.get());
+    if (flashforge == nullptr) {
+        result.message = "The Flashforge local API client is unavailable in this build.";
+        return nullptr;
+    }
+    host.release();
+    return std::unique_ptr<Slic3r::Flashforge>(flashforge);
+}
+
+} // namespace
+
+FlashforgeOperationResult fetch_flashforge_status(const PrinterHostRequest& request)
+{
+    FlashforgeOperationResult result;
+    const auto host = make_flashforge_host(request, result);
+    if (!host)
+        return result;
+    Slic3r::FlashforgeStatus status;
+    wxString error;
+    if (!host->fetch_status(status, error)) {
+        result.message = error.empty() ? "Unable to read Flashforge printer status." : error.utf8();
+        return result;
+    }
+    FlashforgeStatusInfo info;
+    info.state = std::move(status.state);
+    info.printer_name = std::move(status.printer_name);
+    info.filename = std::move(status.filename);
+    info.firmware_version = std::move(status.firmware_version);
+    info.error_code = std::move(status.error_code);
+    info.progress = status.progress;
+    info.nozzle_temperature = status.nozzle_temperature;
+    info.nozzle_target_temperature = status.nozzle_target_temperature;
+    info.bed_temperature = status.bed_temperature;
+    info.bed_target_temperature = status.bed_target_temperature;
+    info.elapsed_seconds = status.elapsed_seconds;
+    info.remaining_seconds = status.remaining_seconds;
+    info.current_layer = status.current_layer;
+    info.total_layers = status.total_layers;
+    info.cooling_fan_speed = status.cooling_fan_speed;
+    info.chamber_fan_speed = status.chamber_fan_speed;
+    info.speed_adjust = status.speed_adjust;
+    result.ok = true;
+    result.status = std::move(info);
+    result.message = "Flashforge printer status updated.";
+    return result;
+}
+
+FlashforgeOperationResult control_flashforge_job(const PrinterHostRequest& request,
+                                                 const std::string& action)
+{
+    FlashforgeOperationResult result;
+    const auto host = make_flashforge_host(request, result);
+    if (!host)
+        return result;
+    wxString error;
+    result.ok = host->set_job_control(action, error);
+    result.message = result.ok ? "The Flashforge printer accepted the " + action + " command."
+                               : (error.empty() ? "The Flashforge printer rejected the job command." : error.utf8());
+    return result;
+}
+
+FlashforgeOperationResult set_flashforge_temperatures(const PrinterHostRequest& request,
+                                                      int nozzle_temperature, int bed_temperature)
+{
+    FlashforgeOperationResult result;
+    const auto host = make_flashforge_host(request, result);
+    if (!host)
+        return result;
+    wxString error;
+    result.ok = host->set_temperatures(nozzle_temperature, bed_temperature, error);
+    result.message = result.ok ? "The Flashforge printer accepted the target temperatures."
+                               : (error.empty() ? "The Flashforge printer rejected the target temperatures." : error.utf8());
+    return result;
+}
+
+FlashforgeOperationResult set_flashforge_fan(const PrinterHostRequest& request, int percent)
+{
+    FlashforgeOperationResult result;
+    const auto host = make_flashforge_host(request, result);
+    if (!host)
+        return result;
+    wxString error;
+    result.ok = host->set_fan(percent, error);
+    result.message = result.ok ? "The Flashforge printer accepted the fan speed."
+                               : (error.empty() ? "The Flashforge printer rejected the fan speed." : error.utf8());
+    return result;
+}
+
 bool flashforge_slot_matches_filament(const FlashforgeSlotInfo& slot, const FlashforgeFilamentInfo& filament)
 {
     return flashforge_slot_matches(slot, filament);
@@ -665,6 +759,90 @@ void FlashforgeDiscoveryJob::cancel_and_wait()
 }
 
 bool FlashforgeDiscoveryJob::running() const
+{
+    return m_running.load(std::memory_order_acquire);
+}
+
+FlashforgeControlJob::FlashforgeControlJob() = default;
+
+FlashforgeControlJob::~FlashforgeControlJob()
+{
+    cancel_and_wait();
+}
+
+bool FlashforgeControlJob::start_status(const PrinterHostRequest& request, CompleteCallback complete)
+{
+    return start([request]() { return fetch_flashforge_status(request); }, std::move(complete));
+}
+
+bool FlashforgeControlJob::start_job_action(const PrinterHostRequest& request,
+                                            std::string action, CompleteCallback complete)
+{
+    return start([request, action = std::move(action)]() {
+        return control_flashforge_job(request, action);
+    }, std::move(complete));
+}
+
+bool FlashforgeControlJob::start_temperatures(const PrinterHostRequest& request,
+                                              int nozzle_temperature, int bed_temperature,
+                                              CompleteCallback complete)
+{
+    return start([request, nozzle_temperature, bed_temperature]() {
+        return set_flashforge_temperatures(request, nozzle_temperature, bed_temperature);
+    }, std::move(complete));
+}
+
+bool FlashforgeControlJob::start_fan(const PrinterHostRequest& request, int percent,
+                                     CompleteCallback complete)
+{
+    return start([request, percent]() { return set_flashforge_fan(request, percent); },
+                 std::move(complete));
+}
+
+bool FlashforgeControlJob::start(Work work, CompleteCallback complete)
+{
+    std::lock_guard lock(m_worker_mutex);
+    if (m_running.load(std::memory_order_acquire))
+        return false;
+    if (m_worker.joinable())
+        m_worker.join();
+
+    m_canceled.store(false, std::memory_order_release);
+    m_running.store(true, std::memory_order_release);
+    m_worker = std::thread([this, work = std::move(work), complete = std::move(complete)]() mutable {
+        FlashforgeOperationResult result;
+        if (m_canceled.load(std::memory_order_acquire)) {
+            result.message = "The Flashforge printer request was canceled.";
+        } else {
+            try {
+                result = work();
+            } catch (const std::exception& error) {
+                result.message = error.what();
+            } catch (...) {
+                result.message = "The Flashforge printer request failed.";
+            }
+        }
+        if (complete)
+            complete(std::move(result));
+        m_running.store(false, std::memory_order_release);
+    });
+    return true;
+}
+
+void FlashforgeControlJob::cancel()
+{
+    m_canceled.store(true, std::memory_order_release);
+}
+
+void FlashforgeControlJob::cancel_and_wait()
+{
+    cancel();
+    std::lock_guard lock(m_worker_mutex);
+    if (m_worker.joinable())
+        m_worker.join();
+}
+
+bool FlashforgeControlJob::running() const
 {
     return m_running.load(std::memory_order_acquire);
 }

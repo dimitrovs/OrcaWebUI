@@ -34,6 +34,26 @@ bool parse_flashforge_discovery_response(const std::vector<unsigned char>&, cons
     return false;
 }
 
+FlashforgeOperationResult fetch_flashforge_status(const PrinterHostRequest&)
+{
+    return {false, "The Flashforge backend is unavailable in this standalone web build.", std::nullopt};
+}
+
+FlashforgeOperationResult control_flashforge_job(const PrinterHostRequest&, const std::string&)
+{
+    return {false, "The Flashforge backend is unavailable in this standalone web build.", std::nullopt};
+}
+
+FlashforgeOperationResult set_flashforge_temperatures(const PrinterHostRequest&, int, int)
+{
+    return {false, "The Flashforge backend is unavailable in this standalone web build.", std::nullopt};
+}
+
+FlashforgeOperationResult set_flashforge_fan(const PrinterHostRequest&, int)
+{
+    return {false, "The Flashforge backend is unavailable in this standalone web build.", std::nullopt};
+}
+
 bool flashforge_slot_matches_filament(const FlashforgeSlotInfo&, const FlashforgeFilamentInfo&)
 {
     return false;
@@ -139,6 +159,49 @@ void FlashforgeDiscoveryJob::cancel_and_wait()
 }
 
 bool FlashforgeDiscoveryJob::running() const
+{
+    return false;
+}
+
+FlashforgeControlJob::FlashforgeControlJob() = default;
+
+FlashforgeControlJob::~FlashforgeControlJob() = default;
+
+bool FlashforgeControlJob::start_status(const PrinterHostRequest&, CompleteCallback complete)
+{
+    (void)complete;
+    return false;
+}
+
+bool FlashforgeControlJob::start_job_action(const PrinterHostRequest&, std::string,
+                                            CompleteCallback complete)
+{
+    (void)complete;
+    return false;
+}
+
+bool FlashforgeControlJob::start_temperatures(const PrinterHostRequest&, int, int,
+                                              CompleteCallback complete)
+{
+    (void)complete;
+    return false;
+}
+
+bool FlashforgeControlJob::start_fan(const PrinterHostRequest&, int, CompleteCallback complete)
+{
+    (void)complete;
+    return false;
+}
+
+void FlashforgeControlJob::cancel()
+{
+}
+
+void FlashforgeControlJob::cancel_and_wait()
+{
+}
+
+bool FlashforgeControlJob::running() const
 {
     return false;
 }

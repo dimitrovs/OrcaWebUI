@@ -643,6 +643,13 @@ mapping selections are sent as server-side `extended_info` headers by
 `Flashforge::upload()`; browser JavaScript never contacts the printer. The
 leveling, time-lapse, IFS and flow-calibration choices persist in the bounded
 HttpOnly connection preference cookies.
+For authenticated local API connections, the Device panel reads live status
+through `Flashforge::fetch_status()`: printer state, filename, nozzle and bed
+temperatures and targets, part-fan speed, elapsed time, progress, layer count
+and firmware error code. Status can be refreshed on demand or every three
+seconds. The same server-side `Flashforge` client handles pause, resume,
+cancel, nozzle and bed temperature targets, and part-fan speed; command results
+are marshalled back to Wt, and browsers never send requests to the printer.
 The print queue can be refreshed, started, and edited by removing a selected
 job through Moonraker's queue endpoints. Recent job history can be refreshed
 through Moonraker's history API. Discovered webcam snapshots are fetched by the

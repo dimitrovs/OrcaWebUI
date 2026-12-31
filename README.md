@@ -37,8 +37,8 @@ endorsement.
   controls, belt-printer geometry, measured-result application, direct preview
   and printer handoff.
 - Server-side print-host integrations for FlashForge, including LAN printer
-  discovery, IFS material mapping and local API print options, plus other
-  upstream print hosts.
+  discovery, IFS material mapping, local API print options, live status and
+  temperature, fan and print-job controls, plus other upstream print hosts.
 - A multi-stage Docker image with HTTP and HTTPS endpoints, persistent
   configuration and optional basic authentication.
 

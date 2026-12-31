@@ -754,6 +754,10 @@ private:
     void discover_flashforge();
     void finish_flashforge_discovery(FlashforgeDiscoveryResult result);
     void select_flashforge_discovery(int index);
+    void refresh_flashforge_status();
+    void start_flashforge_job_action(Request operation, const std::string& action,
+                                     const char* status_title);
+    void finish_flashforge_operation(FlashforgeOperationResult result);
     void finish_flashforge_preparation(FlashforgePrepareResult result, bool for_upload,
                                        std::uint64_t profile_revision);
     void rebuild_flashforge_mappings();
@@ -795,6 +799,7 @@ private:
     PrinterHostJob            m_printer_job;
     FlashforgePrepareJob      m_flashforge_job;
     FlashforgeDiscoveryJob    m_flashforge_discovery_job;
+    FlashforgeControlJob      m_flashforge_control_job;
     Wt::Signals::connection   m_client_connection;
     Wt::WLineEdit*            m_endpoint{nullptr};
     Wt::WText*                m_serial_label{nullptr};
