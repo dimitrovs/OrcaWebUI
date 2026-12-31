@@ -40,6 +40,8 @@ Slic3r::CalibMode calibration_mode(CalibrationKind kind)
     case CalibrationKind::temperature_tower: return Slic3r::CalibMode::Calib_Temp_Tower;
     case CalibrationKind::max_volumetric_speed: return Slic3r::CalibMode::Calib_Vol_speed_Tower;
     case CalibrationKind::pressure_advance_line: return Slic3r::CalibMode::Calib_PA_Line;
+    case CalibrationKind::pressure_advance_tower: return Slic3r::CalibMode::Calib_PA_Tower;
+    case CalibrationKind::flow_rate: return Slic3r::CalibMode::Calib_Flow_Rate;
     case CalibrationKind::retraction_tower: return Slic3r::CalibMode::Calib_Retraction_tower;
     case CalibrationKind::vfa_tower: return Slic3r::CalibMode::Calib_VFA_Tower;
     case CalibrationKind::cornering: return Slic3r::CalibMode::Calib_Cornering;
@@ -67,6 +69,9 @@ bool calibration_default_params(const ProfileSelection& profiles, CalibrationKin
     params.auxiliary_end = defaults.end;
     params.print_numbers = defaults.print_numbers;
     params.nozzle_based_resize = defaults.nozzle_based_resize;
+    params.flow_linear = defaults.is_linear;
+    params.flow_pass = defaults.pass;
+    params.flow_monotonic = defaults.pattern == Slic3r::InfillPattern::ipMonotonic;
     if (mode == Slic3r::CalibMode::Calib_Input_shaping_freq) {
         params.start = defaults.freqStartX;
         params.end = defaults.freqEndX;
@@ -473,6 +478,261 @@ double first_config_float(const Slic3r::DynamicPrintConfig& config, const char* 
     return option == nullptr || option->values.empty() ? fallback : option->values.front();
 }
 
+double config_float_at(const Slic3r::DynamicPrintConfig& config, const char* key, int index,
+                       double fallback = 0.0)
+{
+    const auto* option = config.option<Slic3r::ConfigOptionFloats>(key);
+    return option == nullptr || option->values.empty()
+               ? fallback
+               : option->get_at(static_cast<std::size_t>(std::max(index, 0)));
+}
+
+double nullable_config_float_at(const Slic3r::DynamicPrintConfig& config, const char* key, int index,
+                                double fallback = 0.0)
+{
+    const auto* option = config.option<Slic3r::ConfigOptionFloatsNullable>(key);
+    return option == nullptr || option->values.empty()
+               ? fallback
+               : option->get_at(static_cast<std::size_t>(std::max(index, 0)));
+}
+
+void limit_speed_to_filament_limit(Slic3r::DynamicPrintConfig& config, const std::string& key,
+                                   const Slic3r::Calib_Params& params)
+{
+    const double nozzle = nozzle_diameter(config, params.extruder_id);
+    double line_width = config.get_abs_value("line_width", nozzle);
+    if (!std::isfinite(line_width) || line_width <= 0.0)
+        line_width = nozzle * 1.05;
+    const double layer_height = config.opt_float("layer_height");
+    if (!std::isfinite(layer_height) || layer_height <= 0.0)
+        return;
+    const double maximum_volumetric_speed =
+        config_float_at(config, "filament_max_volumetric_speed", params.filament_id);
+    const Slic3r::Flow flow(line_width, layer_height, nozzle);
+    if (!std::isfinite(maximum_volumetric_speed) || maximum_volumetric_speed <= 0.0 ||
+        !std::isfinite(flow.mm3_per_mm()) || flow.mm3_per_mm() <= 0.0)
+        return;
+    set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(
+        config, key, maximum_volumetric_speed / flow.mm3_per_mm());
+}
+
+void setup_pressure_advance_tower(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
+                                  const Slic3r::Calib_Params& params, std::string& error)
+{
+    if (config.option<Slic3r::ConfigOptionBool>("belt_printer") != nullptr &&
+        config.opt_bool("belt_printer")) {
+        error = "Pressure-advance tower calibration is currently available for flat-bed printers only.";
+        return;
+    }
+    Slic3r::ModelObject* object = model.objects.front();
+    if (object == nullptr || object->instances.empty()) {
+        error = "The pressure-advance tower model has no printable object.";
+        return;
+    }
+
+    config.set_key_value("enable_wrapping_detection", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("max_volumetric_extrusion_rate_slope", new Slic3r::ConfigOptionFloat(0.0));
+    set_config_values<double, Slic3r::ConfigOptionFloats>(config, "slow_down_layer_time", 1.0);
+    limit_speed_to_filament_limit(config, "outer_wall_speed", params);
+    limit_speed_to_filament_limit(config, "inner_wall_speed", params);
+
+    Slic3r::ModelConfig& object_config = object->config;
+    object_config.set_key_value("alternate_extra_wall", new Slic3r::ConfigOptionBool(false));
+    object_config.set_key_value("seam_position",
+                                new Slic3r::ConfigOptionEnum<Slic3r::SeamPosition>(Slic3r::SeamPosition::spRear));
+    object_config.set_key_value("wall_loops", new Slic3r::ConfigOptionInt(2));
+    object_config.set_key_value("top_shell_layers", new Slic3r::ConfigOptionInt(0));
+    object_config.set_key_value("bottom_shell_layers", new Slic3r::ConfigOptionInt(0));
+    object_config.set_key_value("sparse_infill_density", new Slic3r::ConfigOptionPercent(0));
+    object_config.set_key_value("brim_type",
+                                new Slic3r::ConfigOptionEnum<Slic3r::BrimType>(Slic3r::BrimType::btEar));
+    object_config.set_key_value("brim_object_gap", new Slic3r::ConfigOptionFloat(0.0));
+    object_config.set_key_value("brim_ears_max_angle", new Slic3r::ConfigOptionFloat(135.0));
+    object_config.set_key_value("brim_width", new Slic3r::ConfigOptionFloat(6.0));
+    object_config.set_key_value("seam_slope_type",
+                                new Slic3r::ConfigOptionEnum<Slic3r::SeamScarfType>(Slic3r::SeamScarfType::None));
+
+    const double height = std::ceil((params.end - params.start) / params.step) + 1.0;
+    if (height < object->bounding_box_exact().size().z() &&
+        !cut_horizontal(model, 0, height, Slic3r::ModelObjectCutAttribute::KeepLower, error))
+        return;
+}
+
+std::vector<double> flow_rate_speeds(const Slic3r::DynamicPrintConfig& config, const char* key,
+                                     double line_width, double layer_height,
+                                     const Slic3r::Calib_Params& params)
+{
+    const auto* configured = config.option<Slic3r::ConfigOptionFloatsNullable>(key);
+    const std::size_t count = configured == nullptr || configured->values.empty()
+                                  ? 1
+                                  : configured->values.size();
+    const double nozzle = nozzle_diameter(config, params.extruder_id);
+    const double maximum_volumetric_speed =
+        config_float_at(config, "filament_max_volumetric_speed", params.filament_id);
+    const double current_flow =
+        nullable_config_float_at(config, "filament_flow_ratio", params.filament_id, 1.0);
+    const Slic3r::Flow flow(line_width, layer_height, nozzle);
+    if (!std::isfinite(maximum_volumetric_speed) || maximum_volumetric_speed <= 0.0 ||
+        !std::isfinite(current_flow) || current_flow <= 0.0 ||
+        !std::isfinite(flow.mm3_per_mm()) || flow.mm3_per_mm() <= 0.0)
+        return std::vector<double>(count, 0.0);
+
+    const double flow_multiplier = params.is_linear
+                                       ? (current_flow + (params.pass == 2 ? 0.035 : 0.05)) / current_flow
+                                       : (params.pass == 1 ? 1.2 : 1.0);
+    const double speed_limit = maximum_volumetric_speed / (flow.mm3_per_mm() * flow_multiplier);
+    std::vector<double> speeds(count, std::floor(speed_limit));
+    for (std::size_t index = 0; index < count; ++index) {
+        const double profile_speed = configured == nullptr ? speed_limit : configured->get_at(index);
+        if (profile_speed > 0.0)
+            speeds[index] = std::floor(std::min(profile_speed, speed_limit));
+    }
+    return speeds;
+}
+
+void setup_flow_rate(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
+                     const Slic3r::Calib_Params& params, std::string& error)
+{
+    if (params.pass != 1 && params.pass != 2) {
+        error = "The flow calibration pass must be 1 or 2.";
+        return;
+    }
+    if (model.objects.empty()) {
+        error = "The flow-rate calibration model has no printable objects.";
+        return;
+    }
+
+    const double nozzle = nozzle_diameter(config, params.extruder_id);
+    const double layer_height = nozzle / 2.0;
+    const double configured_first_layer = config.opt_float("initial_layer_print_height");
+    const double first_layer_height =
+        std::max(std::isfinite(configured_first_layer) ? configured_first_layer : 0.0, layer_height);
+    const double xy_scale = nozzle / 0.6;
+    const double z_scale = (first_layer_height + 9.0 * layer_height) / 2.0;
+    const double current_flow =
+        nullable_config_float_at(config, "filament_flow_ratio", params.filament_id, 1.0);
+    if (!std::isfinite(current_flow) || current_flow <= 0.0) {
+        error = "The selected filament flow ratio cannot be used for flow calibration.";
+        return;
+    }
+
+    const double infill_line_width = nozzle * 1.2;
+    const std::vector<double> internal_solid_speeds =
+        flow_rate_speeds(config, "internal_solid_infill_speed", infill_line_width,
+                         layer_height, params);
+    const std::vector<double> top_surface_speeds =
+        flow_rate_speeds(config, "top_surface_speed", infill_line_width,
+                         layer_height, params);
+    const Slic3r::InfillPattern pattern = params.pattern == Slic3r::InfillPattern::ipMonotonic
+                                              ? Slic3r::InfillPattern::ipMonotonic
+                                              : Slic3r::InfillPattern::ipArchimedeanChords;
+
+    for (Slic3r::ModelObject* object : model.objects) {
+        if (object == nullptr || object->volumes.empty())
+            continue;
+        object->ensure_on_bed();
+        if (xy_scale > 1.2)
+            object->scale(xy_scale, xy_scale, z_scale);
+        else
+            object->scale(1.0, 1.0, z_scale);
+        object->ensure_on_bed();
+
+        Slic3r::ModelConfig& object_config = object->config;
+        object_config.set_key_value("wall_loops", new Slic3r::ConfigOptionInt(1));
+        object_config.set_key_value("only_one_wall_top", new Slic3r::ConfigOptionBool(true));
+        object_config.set_key_value("thick_internal_bridges", new Slic3r::ConfigOptionBool(false));
+        object_config.set_key_value(
+            "enable_extra_bridge_layer",
+            new Slic3r::ConfigOptionEnum<Slic3r::EnableExtraBridgeLayer>(Slic3r::eblDisabled));
+        object_config.set_key_value("internal_bridge_density", new Slic3r::ConfigOptionPercent(100));
+        object_config.set_key_value("sparse_infill_density", new Slic3r::ConfigOptionPercent(35));
+        object_config.set_key_value("min_width_top_surface",
+                                    new Slic3r::ConfigOptionFloatOrPercent(100.0, true));
+        object_config.set_key_value("bottom_shell_layers", new Slic3r::ConfigOptionInt(2));
+        object_config.set_key_value("top_shell_layers", new Slic3r::ConfigOptionInt(5));
+        object_config.set_key_value("top_shell_thickness", new Slic3r::ConfigOptionFloat(0.0));
+        object_config.set_key_value("bottom_shell_thickness", new Slic3r::ConfigOptionFloat(0.0));
+        object_config.set_key_value("detect_thin_wall", new Slic3r::ConfigOptionBool(true));
+        object_config.set_key_value("filter_out_gap_fill", new Slic3r::ConfigOptionFloat(0.0));
+        object_config.set_key_value("sparse_infill_pattern",
+                                    new Slic3r::ConfigOptionEnum<Slic3r::InfillPattern>(
+                                        Slic3r::InfillPattern::ipRectilinear));
+        object_config.set_key_value("fill_multiline", new Slic3r::ConfigOptionInt(1));
+        object_config.set_key_value("top_surface_line_width",
+                                    new Slic3r::ConfigOptionFloatOrPercent(infill_line_width, false));
+        object_config.set_key_value("internal_solid_infill_line_width",
+                                    new Slic3r::ConfigOptionFloatOrPercent(infill_line_width, false));
+        object_config.set_key_value("top_surface_pattern",
+                                    new Slic3r::ConfigOptionEnum<Slic3r::InfillPattern>(pattern));
+        const auto* top_solid_flow = dynamic_cast<const Slic3r::ConfigOptionFloatsNullable*>(
+            object_config.option("top_solid_infill_flow_ratio"));
+        object_config.set_key_value(
+            "top_solid_infill_flow_ratio",
+            new Slic3r::ConfigOptionFloatsNullable(
+                top_solid_flow == nullptr || top_solid_flow->values.empty() ? 1 : top_solid_flow->values.size(),
+                1.0));
+        object_config.set_key_value("infill_direction", new Slic3r::ConfigOptionFloat(45.0));
+        object_config.set_key_value("solid_infill_direction", new Slic3r::ConfigOptionFloat(135.0));
+        object_config.set_key_value(
+            "center_of_surface_pattern",
+            new Slic3r::ConfigOptionEnum<Slic3r::CenterOfSurfacePattern>(
+                Slic3r::CenterOfSurfacePattern::Each_Surface));
+        object_config.set_key_value("separated_infills", new Slic3r::ConfigOptionBool(false));
+        object_config.set_key_value("align_infill_direction_to_model", new Slic3r::ConfigOptionBool(true));
+        object_config.set_key_value("ironing_type",
+                                    new Slic3r::ConfigOptionEnum<Slic3r::IroningType>(Slic3r::IroningType::NoIroning));
+        object_config.set_key_value(
+            "internal_solid_infill_speed",
+            new Slic3r::ConfigOptionFloatsNullable(internal_solid_speeds));
+        object_config.set_key_value("top_surface_speed",
+                                    new Slic3r::ConfigOptionFloatsNullable(top_surface_speeds));
+        object_config.set_key_value("seam_slope_type",
+                                    new Slic3r::ConfigOptionEnum<Slic3r::SeamScarfType>(
+                                        Slic3r::SeamScarfType::None));
+        object_config.set_key_value("gap_fill_target",
+                                    new Slic3r::ConfigOptionEnum<Slic3r::GapFillTarget>(
+                                        Slic3r::gftNowhere));
+        object_config.set_key_value("calib_flowrate_topinfill_special_order",
+                                    new Slic3r::ConfigOptionBool(true));
+        object_config.set_key_value("top_surface_fill_order",
+                                    new Slic3r::ConfigOptionEnum<Slic3r::SurfaceFillOrder>(
+                                        Slic3r::SurfaceFillOrder::Default));
+        object_config.set_key_value("top_surface_global_fill", new Slic3r::ConfigOptionBool(false));
+
+        static const std::string prefix = "flowrate_";
+        if (object->name.size() <= prefix.size() || object->name.compare(0, prefix.size(), prefix) != 0) {
+            error = "A flow-rate calibration object has an unrecognized name.";
+            return;
+        }
+        std::string modifier_text = object->name.substr(prefix.size());
+        if (!modifier_text.empty() && modifier_text.front() == 'm')
+            modifier_text.front() = '-';
+        double modifier = 0.0;
+        try {
+            std::size_t consumed = 0;
+            modifier = std::stod(modifier_text, &consumed);
+            if (consumed != modifier_text.size())
+                throw std::invalid_argument("trailing characters");
+        } catch (...) {
+            error = "A flow-rate calibration object has an invalid flow modifier.";
+            return;
+        }
+        const double print_flow_ratio = params.is_linear
+                                            ? (current_flow + modifier) / current_flow
+                                            : 1.0 + modifier / 100.0;
+        object_config.set_key_value("print_flow_ratio",
+                                    new Slic3r::ConfigOptionFloat(print_flow_ratio));
+    }
+
+    config.set_key_value("layer_height", new Slic3r::ConfigOptionFloat(layer_height));
+    config.set_key_value("initial_layer_print_height", new Slic3r::ConfigOptionFloat(first_layer_height));
+    config.set_key_value("alternate_extra_wall", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("reduce_crossing_wall", new Slic3r::ConfigOptionBool(true));
+    config.set_key_value("enable_wrapping_detection", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("max_volumetric_extrusion_rate_slope", new Slic3r::ConfigOptionFloat(0.0));
+    config.set_key_value("enable_volumetric_speeds", new Slic3r::ConfigOptionBool(false));
+}
+
 void configure_machine_limits_for_ringing(Slic3r::DynamicPrintConfig& config)
 {
     const auto* flavor_option = config.option<Slic3r::ConfigOptionEnum<Slic3r::GCodeFlavor>>("gcode_flavor");
@@ -687,6 +947,10 @@ SliceResult run_calibration(const CalibrationRequest& request,
     params.print_numbers = request.params.print_numbers;
     params.nozzle_based_resize = request.params.nozzle_based_resize;
     params.shaper_type = request.params.shaper_type;
+    params.is_linear = request.params.flow_linear;
+    params.pass = request.params.flow_pass;
+    params.pattern = request.params.flow_monotonic ? Slic3r::InfillPattern::ipMonotonic
+                                                    : Slic3r::InfillPattern::ipArchimedeanChords;
     if (request.params.kind == CalibrationKind::input_shaping_frequency) {
         params.freqStartX = params.freqStartY = request.params.start;
         params.freqEndX = params.freqEndY = request.params.end;
@@ -701,6 +965,8 @@ SliceResult run_calibration(const CalibrationRequest& request,
     case Slic3r::CalibMode::Calib_Temp_Tower:
     case Slic3r::CalibMode::Calib_Vol_speed_Tower:
     case Slic3r::CalibMode::Calib_PA_Line:
+    case Slic3r::CalibMode::Calib_PA_Tower:
+    case Slic3r::CalibMode::Calib_Flow_Rate:
     case Slic3r::CalibMode::Calib_Retraction_tower:
     case Slic3r::CalibMode::Calib_VFA_Tower:
     case Slic3r::CalibMode::Calib_Cornering:
@@ -743,6 +1009,15 @@ SliceResult run_calibration(const CalibrationRequest& request,
         case Slic3r::CalibMode::Calib_PA_Line:
             asset = resources / "calib/pressure_advance/pressure_advance_test.drc";
             break;
+        case Slic3r::CalibMode::Calib_PA_Tower:
+            asset = resources / "calib/pressure_advance/tower_with_seam.drc";
+            break;
+        case Slic3r::CalibMode::Calib_Flow_Rate:
+            asset = resources / "calib/filament_flow" /
+                    (params.is_linear
+                         ? (params.pass == 2 ? "Orca-LinearFlow_fine.3mf" : "Orca-LinearFlow.3mf")
+                         : (params.pass == 2 ? "flowrate-test-pass2.3mf" : "flowrate-test-pass1.3mf"));
+            break;
         case Slic3r::CalibMode::Calib_Retraction_tower:
             asset = resources / "calib/retraction/retraction_tower.drc";
             break;
@@ -779,6 +1054,12 @@ SliceResult run_calibration(const CalibrationRequest& request,
             break;
         case Slic3r::CalibMode::Calib_PA_Line:
             setup_pressure_advance_line(config);
+            break;
+        case Slic3r::CalibMode::Calib_PA_Tower:
+            setup_pressure_advance_tower(model, config, params, setup_error);
+            break;
+        case Slic3r::CalibMode::Calib_Flow_Rate:
+            setup_flow_rate(model, config, params, setup_error);
             break;
         case Slic3r::CalibMode::Calib_Retraction_tower:
             setup_retraction(model, config, params, setup_error);

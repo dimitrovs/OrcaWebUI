@@ -55,6 +55,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iterator>
 #include <limits>
@@ -527,7 +528,8 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
     const orca::web::ProfileSelection profiles = orca::web::default_profile_selection(catalog);
     TemporaryDirectory temporary;
 
-    const auto generate = [&](orca::web::CalibrationKind kind, const char* name) {
+    const auto generate = [&](orca::web::CalibrationKind kind, const char* name,
+                              std::function<void(orca::web::CalibrationRequest&)> configure = {}) {
         orca::web::CalibrationJob job;
         std::promise<orca::web::SliceResult> completed;
         auto future = completed.get_future();
@@ -538,6 +540,8 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
         request.profiles = profiles;
         request.gcode_path = temporary.path / (std::string(name) + ".gcode");
         request.display_name = std::string(name) + ".gcode";
+        if (configure)
+            configure(request);
         REQUIRE(job.start(std::move(request), {}, [&](orca::web::SliceResult result) {
             completed.set_value(std::move(result));
         }));
@@ -564,6 +568,26 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
     CHECK(temperature_gcode.find("M104 S190") != std::string::npos);
     generate(orca::web::CalibrationKind::max_volumetric_speed, "max-flow");
     generate(orca::web::CalibrationKind::pressure_advance_line, "pressure-advance");
+    const orca::web::SliceResult pressure_advance_tower =
+        generate(orca::web::CalibrationKind::pressure_advance_tower, "pressure-advance-tower");
+    const std::string pressure_advance_tower_gcode = read_text(pressure_advance_tower.gcode_path);
+    CHECK(pressure_advance_tower_gcode.find("; Override pressure advance value") != std::string::npos);
+    const orca::web::SliceResult flow_yolo =
+        generate(orca::web::CalibrationKind::flow_rate, "flow-rate-yolo");
+    const std::string flow_yolo_gcode = read_text(flow_yolo.gcode_path);
+    CHECK(flow_yolo_gcode.find("flowrate_") != std::string::npos);
+    generate(orca::web::CalibrationKind::flow_rate, "flow-rate-yolo-perfectionist",
+             [](orca::web::CalibrationRequest& request) { request.params.flow_pass = 2; });
+    generate(orca::web::CalibrationKind::flow_rate, "flow-rate-pass1",
+             [](orca::web::CalibrationRequest& request) {
+                 request.params.flow_linear = false;
+                 request.params.flow_monotonic = true;
+             });
+    generate(orca::web::CalibrationKind::flow_rate, "flow-rate-pass2",
+             [](orca::web::CalibrationRequest& request) {
+                 request.params.flow_linear = false;
+                 request.params.flow_pass = 2;
+             });
     const orca::web::SliceResult retraction =
         generate(orca::web::CalibrationKind::retraction_tower, "retraction");
     const std::string retraction_gcode = read_text(retraction.gcode_path);

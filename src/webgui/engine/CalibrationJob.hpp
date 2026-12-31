@@ -16,6 +16,8 @@ enum class CalibrationKind
     temperature_tower,
     max_volumetric_speed,
     pressure_advance_line,
+    pressure_advance_tower,
+    flow_rate,
     retraction_tower,
     vfa_tower,
     cornering,
@@ -36,6 +38,9 @@ struct CalibrationParameters
     std::string     shaper_type;
     bool            print_numbers{false};
     bool            nozzle_based_resize{true};
+    bool            flow_linear{true};
+    int             flow_pass{1};
+    bool            flow_monotonic{false};
 };
 
 struct CalibrationRequest

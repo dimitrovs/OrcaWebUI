@@ -9291,6 +9291,8 @@ CalibrationPanel::CalibrationPanel(ProjectSettings& settings, const SliceViewSta
     m_mode->addItem("Temperature tower");
     m_mode->addItem("Maximum volumetric speed");
     m_mode->addItem("Pressure advance (line)");
+    m_mode->addItem("Pressure advance (tower)");
+    m_mode->addItem("Flow ratio calibration");
     m_mode->addItem("Retraction tower");
     m_mode->addItem("VFA tower");
     m_mode->addItem("Cornering");
@@ -9319,6 +9321,21 @@ CalibrationPanel::CalibrationPanel(ProjectSettings& settings, const SliceViewSta
     add_field("Start", m_start_label, m_start_value);
     add_field("End", m_end_label, m_end_value);
     add_field("Step", m_step_label, m_step_value);
+    auto add_combo_field = [&](const char* initial_label, Wt::WText*& label,
+                               Wt::WComboBox*& input) {
+        auto* field = add_container(*fields, "calibration-field");
+        label = add_text(*field, initial_label, "override-label");
+        input = field->addNew<Wt::WComboBox>();
+        input->addStyleClass("profile-combo calibration-input");
+    };
+    add_combo_field("Calibration method", m_flow_method_label, m_flow_method);
+    m_flow_method->addItem("Pass 1 (coarse)");
+    m_flow_method->addItem("Pass 2 (fine)");
+    m_flow_method->addItem("YOLO");
+    m_flow_method->addItem("YOLO (perfectionist)");
+    add_combo_field("Top surface pattern", m_flow_pattern_label, m_flow_pattern);
+    m_flow_pattern->addItem("Archimedean chords");
+    m_flow_pattern->addItem("Monotonic");
 
     m_resize = form->addNew<Wt::WCheckBox>("Scale to the selected nozzle diameter");
     m_resize->addStyleClass("travel-toggle calibration-resize");
@@ -9365,11 +9382,13 @@ CalibrationKind CalibrationPanel::selected_mode() const
     switch (m_mode == nullptr ? 0 : m_mode->currentIndex()) {
     case 1: return CalibrationKind::max_volumetric_speed;
     case 2: return CalibrationKind::pressure_advance_line;
-    case 3: return CalibrationKind::retraction_tower;
-    case 4: return CalibrationKind::vfa_tower;
-    case 5: return CalibrationKind::cornering;
-    case 6: return CalibrationKind::input_shaping_frequency;
-    case 7: return CalibrationKind::input_shaping_damping;
+    case 3: return CalibrationKind::pressure_advance_tower;
+    case 4: return CalibrationKind::flow_rate;
+    case 5: return CalibrationKind::retraction_tower;
+    case 6: return CalibrationKind::vfa_tower;
+    case 7: return CalibrationKind::cornering;
+    case 8: return CalibrationKind::input_shaping_frequency;
+    case 9: return CalibrationKind::input_shaping_damping;
     default: return CalibrationKind::temperature_tower;
     }
 }
@@ -9382,9 +9401,17 @@ void CalibrationPanel::refresh_mode_controls()
     double start = defaults.start;
     double end = defaults.end;
     double step = defaults.step;
+    m_start_label->setHidden(false);
+    m_start_value->setHidden(false);
+    m_end_label->setHidden(false);
+    m_end_value->setHidden(false);
     m_step_label->setHidden(false);
     m_step_value->setHidden(false);
     m_resize->setHidden(true);
+    m_flow_method_label->setHidden(true);
+    m_flow_method->setHidden(true);
+    m_flow_pattern_label->setHidden(true);
+    m_flow_pattern->setHidden(true);
     switch (mode) {
     case CalibrationKind::temperature_tower:
         m_start_label->setText("Start temperature (C)");
@@ -9411,6 +9438,30 @@ void CalibrationPanel::refresh_mode_controls()
         m_step_value->enable();
         m_description->setText(
             "Generates OrcaSlicer's numbered pressure-advance lines with speeds capped by the selected filament's volumetric limit.");
+        break;
+    case CalibrationKind::pressure_advance_tower:
+        m_start_label->setText("Start pressure advance");
+        m_end_label->setText("End pressure advance");
+        m_step_label->setText("Pressure advance step");
+        m_step_value->enable();
+        m_description->setText(
+            "Slices OrcaSlicer's PA tower and steps the firmware pressure advance once per layer through libslic3r's native calibration path.");
+        break;
+    case CalibrationKind::flow_rate:
+        m_start_label->setHidden(true);
+        m_start_value->setHidden(true);
+        m_end_label->setHidden(true);
+        m_end_value->setHidden(true);
+        m_step_label->setHidden(true);
+        m_step_value->setHidden(true);
+        m_flow_method_label->setHidden(false);
+        m_flow_method->setHidden(false);
+        m_flow_pattern_label->setHidden(false);
+        m_flow_pattern->setHidden(false);
+        m_flow_method->setCurrentIndex((defaults.flow_linear ? 2 : 0) + (defaults.flow_pass == 2 ? 1 : 0));
+        m_flow_pattern->setCurrentIndex(defaults.flow_monotonic ? 1 : 0);
+        m_description->setText(
+            "Slices OrcaSlicer's coarse, fine, or YOLO flow-ratio calibration models. Each object prints with its native flow multiplier for visual selection.");
         break;
     case CalibrationKind::retraction_tower:
         m_start_label->setText("Start retraction length (mm)");
@@ -9496,12 +9547,15 @@ void CalibrationPanel::generate()
         }
         break;
     case CalibrationKind::pressure_advance_line:
+    case CalibrationKind::pressure_advance_tower:
         if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.0, 10.0, start) ||
             !parse_decimal_in_range(m_end_value->text().toUTF8(), 0.0, 10.0, end) ||
             !parse_decimal_in_range(m_step_value->text().toUTF8(), minimum_step, 10.0, step)) {
             m_status->setText("Use pressure-advance values from 0 to 10 with a positive step.");
             return;
         }
+        break;
+    case CalibrationKind::flow_rate:
         break;
     case CalibrationKind::retraction_tower:
         if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.0, 100.0, start) ||
@@ -9564,9 +9618,20 @@ void CalibrationPanel::generate()
         m_status->setText("The selected project profiles could not resolve the calibration defaults.");
         return;
     }
-    request.params.start = start;
-    request.params.end = end;
-    request.params.step = step;
+    if (mode == CalibrationKind::flow_rate) {
+        const int method = m_flow_method == nullptr ? 2 : m_flow_method->currentIndex();
+        if (method < 0 || method > 3) {
+            m_status->setText("Select a valid flow-ratio calibration method.");
+            return;
+        }
+        request.params.flow_linear = method >= 2;
+        request.params.flow_pass = method == 1 || method == 3 ? 2 : 1;
+        request.params.flow_monotonic = m_flow_pattern != nullptr && m_flow_pattern->currentIndex() == 1;
+    } else {
+        request.params.start = start;
+        request.params.end = end;
+        request.params.step = step;
+    }
     request.params.filament_id = filament_index;
     request.params.extruder_id = static_cast<int>(extruder_map[filament_index]) - 1;
     request.params.nozzle_based_resize = m_resize && m_resize->isChecked();
@@ -9575,6 +9640,14 @@ void CalibrationPanel::generate()
     case CalibrationKind::temperature_tower: request.display_name = "temperature-tower.gcode"; break;
     case CalibrationKind::max_volumetric_speed: request.display_name = "max-volumetric-speed.gcode"; break;
     case CalibrationKind::pressure_advance_line: request.display_name = "pressure-advance-lines.gcode"; break;
+    case CalibrationKind::pressure_advance_tower: request.display_name = "pressure-advance-tower.gcode"; break;
+    case CalibrationKind::flow_rate:
+        request.display_name = request.params.flow_linear
+                                   ? (request.params.flow_pass == 2 ? "flow-ratio-yolo-perfectionist.gcode"
+                                                                    : "flow-ratio-yolo.gcode")
+                                   : (request.params.flow_pass == 2 ? "flow-ratio-pass2.gcode"
+                                                                    : "flow-ratio-pass1.gcode");
+        break;
     case CalibrationKind::retraction_tower: request.display_name = "retraction-tower.gcode"; break;
     case CalibrationKind::vfa_tower: request.display_name = "vfa-tower.gcode"; break;
     case CalibrationKind::cornering: request.display_name = "cornering-tower.gcode"; break;
