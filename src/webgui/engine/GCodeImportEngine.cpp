@@ -67,6 +67,7 @@ SliceResult import_gcode_file(const std::filesystem::path& path, std::atomic<boo
 
         const Slic3r::GCodeProcessorResult& processed = processor.get_result();
         result.toolpaths = build_toolpath_preview(processed);
+        result.used_filaments = build_used_filaments(processed);
         if (!result.toolpaths || result.toolpaths->segment_count == 0) {
             result.error = "The G-code file does not contain extrusion or travel moves to preview.";
             return result;

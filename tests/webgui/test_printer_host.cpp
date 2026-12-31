@@ -1,13 +1,18 @@
 #include "printer/PrinterHostJob.hpp"
 
+#include "engine/ProfileCatalog.hpp"
+
 #include <boost/asio/ip/address_v4.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read.hpp>
 #include <boost/asio/read_until.hpp>
+#include <boost/asio/socket_base.hpp>
 #include <boost/asio/streambuf.hpp>
 #include <boost/asio/write.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -19,6 +24,7 @@
 #include <functional>
 #include <future>
 #include <istream>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -107,9 +113,13 @@ public:
 
     LoopbackHostServer(std::size_t expected_requests, Responder responder, unsigned short requested_port = 0)
         : m_responder(std::move(responder))
-        , m_acceptor(m_io, boost::asio::ip::tcp::endpoint(
-                               boost::asio::ip::address_v4::loopback(), requested_port))
+        , m_acceptor(m_io)
     {
+        m_acceptor.open(boost::asio::ip::tcp::v4());
+        m_acceptor.set_option(boost::asio::socket_base::reuse_address(true));
+        m_acceptor.bind(boost::asio::ip::tcp::endpoint(
+            boost::asio::ip::address_v4::loopback(), requested_port));
+        m_acceptor.listen();
         m_port = m_acceptor.local_endpoint().port();
         m_worker = std::thread([this, expected_requests]() {
             for (std::size_t index = 0; index < expected_requests; ++index) {
@@ -299,7 +309,7 @@ std::string flashair_response(const HttpRequest& request)
 std::string flashforge_response(const HttpRequest& request)
 {
     if (request.method == "POST" && request.target == "/detail")
-        return R"({"code":0,"detail":{"serialNumber":"FF-SERIAL","checkCode":true}})";
+        return R"({"code":0,"detail":{"serialNumber":"FF-SERIAL","checkCode":true,"hasMatlStation":1,"matlStationInfo":{"slotCnt":2,"slotInfos":[{"slotId":1,"hasFilament":1,"materialName":"PLA","materialColor":"#FF0000"},{"slotId":2,"hasFilament":1,"materialName":"PETG","materialColor":"#00FF00"}]}}})";
     if (request.method == "POST" && request.target == "/uploadGcode")
         return R"({"code":0,"message":"ok"})";
     throw std::runtime_error("Unexpected Flashforge request: " + request.method + " " + request.target);
@@ -593,7 +603,13 @@ TEST_CASE("Flashforge local API uses upstream test and upload", "[WebGuiPrinter]
     LoopbackHostServer server(2, flashforge_response, 8898);
     const std::filesystem::path gcode = make_gcode_file();
     const orca::web::PrinterHostRequest request{
-        orca::web::PrinterHostType::flashforge, "http://127.0.0.1", "ff-check-code", "ff-serial"};
+        orca::web::PrinterHostType::flashforge, "http://127.0.0.1", "ff-check-code", "ff-serial",
+        {{"levelingBeforePrint", "1"},
+         {"timeLapseVideo", "0"},
+         {"useMatlStation", "1"},
+         {"flowCalibration", "0"},
+         {"gcodeToolCnt", "1"},
+         {"materialMappings", R"([{"toolId":0,"slotId":1}])"}}};
 
     const orca::web::PrinterHostResult test = orca::web::test_printer_host(request);
     CHECK(test.ok);
@@ -616,11 +632,118 @@ TEST_CASE("Flashforge local API uses upstream test and upload", "[WebGuiPrinter]
     check_header(requests[1], "serialNumber: ff-serial");
     check_header(requests[1], "checkCode: ff-check-code");
     check_header(requests[1], "printNow: true");
+    check_header(requests[1], "levelingBeforePrint: true");
+    check_header(requests[1], "timeLapseVideo: false");
+    check_header(requests[1], "useMatlStation: true");
+    check_header(requests[1], "flowCalibration: false");
+    check_header(requests[1], "gcodeToolCnt: 1");
+    check_header(requests[1], "materialMappings: W3sidG9vbElkIjowLCJzbG90SWQiOjF9XQ==");
     check_header(requests[1], "fileSize: " + std::to_string(std::filesystem::file_size(gcode)));
     CHECK(requests[1].body.find("filename=\"demo.gcode\"") != std::string::npos);
     CHECK(requests[1].body.find("G28") != std::string::npos);
     std::error_code error;
     std::filesystem::remove(gcode, error);
+}
+
+TEST_CASE("Flashforge material planning matches native send dialog", "[WebGuiPrinter]")
+{
+    const std::vector<orca::web::FlashforgeSlotInfo> slots{
+        {1, true, "PLA Blue", "#0000FF"},
+        {2, true, "PETG", "#00FF00"},
+        {3, true, "PLA Red", "#FF0000"},
+    };
+    const std::vector<orca::web::FlashforgeFilamentInfo> filaments{
+        {0, "Red PLA", "PLA", "#F00000"},
+        {1, "Green PETG", "PETG", "#00F000"},
+    };
+
+    const std::vector<int> assignments = orca::web::auto_assign_flashforge_slots(filaments, slots);
+    REQUIRE(assignments.size() == 2);
+    CHECK(assignments[0] == 3);
+    CHECK(assignments[1] == 2);
+
+    orca::web::FlashforgePrepareResult prepared;
+    prepared.ok = true;
+    prepared.supports_material_station = true;
+    prepared.manual_filament_change = false;
+    prepared.slots = slots;
+    prepared.filaments = filaments;
+
+    orca::web::FlashforgeUploadOptions options;
+    options.leveling_before_print = true;
+    options.use_material_station = true;
+    options.slot_mapping = assignments;
+    CHECK_FALSE(orca::web::validate_flashforge_upload(options, prepared).has_value());
+
+    const std::map<std::string, std::string> extended = orca::web::make_flashforge_extended_info(options, prepared);
+    CHECK(extended.at("levelingBeforePrint") == "1");
+    CHECK(extended.at("useMatlStation") == "1");
+    CHECK(extended.at("gcodeToolCnt") == "2");
+    const nlohmann::json mappings = nlohmann::json::parse(extended.at("materialMappings"));
+    REQUIRE(mappings.size() == 2);
+    CHECK(mappings[0].at("toolId") == 0);
+    CHECK(mappings[0].at("slotId") == 3);
+    CHECK(mappings[0].at("materialName") == "PLA Red");
+    CHECK(mappings[1].at("slotId") == 2);
+
+    options.slot_mapping = {2, 3};
+    const auto mismatch = orca::web::validate_flashforge_upload(options, prepared);
+    REQUIRE(mismatch.has_value());
+    CHECK(mismatch->find("match the material") != std::string::npos);
+
+    options.slot_mapping = assignments;
+    options.flow_calibration = true;
+    const auto flow_unsupported = orca::web::validate_flashforge_upload(options, prepared);
+    REQUIRE(flow_unsupported.has_value());
+    CHECK(flow_unsupported->find("Flow calibration") != std::string::npos);
+    options.flow_calibration = false;
+
+    options.use_material_station = false;
+    const auto multi_material = orca::web::validate_flashforge_upload(options, prepared);
+    REQUIRE(multi_material.has_value());
+    CHECK(multi_material->find("multiple materials") != std::string::npos);
+
+    prepared.manual_filament_change = true;
+    CHECK_FALSE(orca::web::validate_flashforge_upload(options, prepared).has_value());
+}
+
+TEST_CASE("Flashforge host preparation reuses the upstream local API client", "[WebGuiPrinter]")
+{
+    const auto& catalog = orca::web::load_profile_catalog();
+    if (!catalog.available())
+        return;
+
+    orca::web::ProfileSelection selection = orca::web::default_profile_selection(catalog);
+    bool selection_supports_two_filaments = false;
+    for (const orca::web::PrinterProfiles& printer : catalog.printers) {
+        for (const orca::web::ProcessProfiles& process : printer.processes) {
+            if (process.filaments.size() < 2)
+                continue;
+            selection.printer = printer.name;
+            selection.process = process.name;
+            selection.filament = process.filaments[0];
+            selection.additional_filaments = {process.filaments[1]};
+            selection_supports_two_filaments = true;
+            break;
+        }
+        if (selection_supports_two_filaments)
+            break;
+    }
+    REQUIRE(selection_supports_two_filaments);
+
+    LoopbackHostServer server(1, flashforge_response, 8898);
+    const orca::web::PrinterHostRequest request{
+        orca::web::PrinterHostType::flashforge, "http://127.0.0.1", "ff-check-code", "ff-serial"};
+    const orca::web::FlashforgePrepareResult prepared =
+        orca::web::prepare_flashforge_host(request, selection, {0});
+    REQUIRE(prepared.ok);
+    CHECK(prepared.supports_material_station);
+    REQUIRE(prepared.slots.size() == 2);
+    CHECK(prepared.slots[0].material_name == "PLA");
+    CHECK(prepared.slots[1].material_name == "PETG");
+    REQUIRE(prepared.filaments.size() == 1);
+    CHECK(prepared.filaments[0].tool_id == 0);
+    CHECK(server.wait().size() == 1);
 }
 
 TEST_CASE("Flashforge serial fallback uses the bare host on port 8899", "[WebGuiPrinter]")

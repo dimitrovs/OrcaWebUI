@@ -37,6 +37,10 @@
 #include "engine/ModelRepairJob.hpp"
 #include "engine/ModelArrangeJob.hpp"
 #include "engine/ModelReplaceJob.hpp"
+#ifdef ORCA_WEBGUI_HAS_LIBSLIC3R
+#include "engine/ToolpathPreview.hpp"
+#include <libslic3r/GCode/GCodeProcessor.hpp>
+#endif
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -510,6 +514,23 @@ TEST_CASE("The profile catalog resolves a complete compatible selection", "[WebG
     stale.filament = "Missing filament";
     CHECK_FALSE(orca::web::profile_selection_valid(catalog, stale));
 }
+
+#ifdef ORCA_WEBGUI_HAS_LIBSLIC3R
+TEST_CASE("Processed G-code reports the filament slots actually used", "[WebGUI]")
+{
+    Slic3r::GCodeProcessorResult processed;
+    processed.layer_filaments.emplace(std::vector<unsigned int>{0, 2}, std::vector<std::pair<int, int>>{{1, 1}});
+    processed.layer_filaments.emplace(std::vector<unsigned int>{2}, std::vector<std::pair<int, int>>{{2, 2}});
+    CHECK(orca::web::detail::build_used_filaments(processed) == std::vector<std::uint32_t>{0, 2});
+
+    processed.layer_filaments.clear();
+    Slic3r::GCodeProcessorResult::MoveVertex move;
+    move.type = Slic3r::EMoveType::Extrude;
+    move.extruder_id = 3;
+    processed.moves.push_back(move);
+    CHECK(orca::web::detail::build_used_filaments(processed) == std::vector<std::uint32_t>{3});
+}
+#endif
 
 TEST_CASE("A project job with no models completes with an error", "[WebGUI]")
 {

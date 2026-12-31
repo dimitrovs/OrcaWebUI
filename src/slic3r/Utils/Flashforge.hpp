@@ -29,6 +29,12 @@ struct FlashforgeDiscoveredPrinter
     std::string ip_address;
 };
 
+// Shared Flashforge material matching used by the desktop send dialog and the
+// web upload planner. Filament names differ between printer firmware and
+// OrcaSlicer profiles, so both views reduce them to the same material family.
+std::string flashforge_normalize_material(const std::string& material_name);
+bool        flashforge_slot_matches_filament(const FlashforgeMaterialSlot& slot, const std::string& filament_type);
+
 class Flashforge : public PrintHost
 {
 public:

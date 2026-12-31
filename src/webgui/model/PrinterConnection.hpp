@@ -30,6 +30,10 @@ struct PrinterConnection
     int         status_refresh_seconds{3};
     bool        webcam_auto_refresh{false};
     int         webcam_refresh_seconds{3};
+    bool        flashforge_leveling_before_print{true};
+    bool        flashforge_time_lapse_video{false};
+    bool        flashforge_use_material_station{true};
+    bool        flashforge_flow_calibration{false};
 };
 
 struct NormalizedEndpoint

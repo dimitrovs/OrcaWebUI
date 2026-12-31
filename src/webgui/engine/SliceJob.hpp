@@ -67,6 +67,7 @@ struct SliceResult
     std::filesystem::path   gcode_path;
     SliceStatistics         statistics;
     std::shared_ptr<ToolpathPreviewData> toolpaths;
+    std::vector<std::uint32_t> used_filaments;
     std::uint64_t           plate_id{0};
     std::uint64_t           project_fingerprint{0};
     std::uint64_t           settings_revision{0};

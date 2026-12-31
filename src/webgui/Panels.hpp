@@ -647,7 +647,8 @@ private:
 class DevicePanel final : public Wt::WContainerWidget
 {
 public:
-    DevicePanel(SessionStore& store, PrinterConnectionSettings& settings, SessionOutputSettings& output,
+    DevicePanel(SessionStore& store, ProjectSettings& project_settings, PrinterConnectionSettings& settings,
+                SessionOutputSettings& output,
                 Wt::Http::Client& client, SessionUpdates& session_updates,
                 std::function<void()> persist_connection = {});
     ~DevicePanel() override;
@@ -674,6 +675,7 @@ private:
         history_status,
         webcam_discovery,
         webcam_snapshot,
+        flashforge_prepare,
     };
 
     void test_connection();
@@ -681,6 +683,11 @@ private:
     void refresh_status();
     void upload_gcode();
     void finish_upload_gcode(PrinterHostResult result);
+    void prepare_flashforge_upload(bool for_upload);
+    void finish_flashforge_preparation(FlashforgePrepareResult result, bool for_upload,
+                                       std::uint64_t profile_revision);
+    void rebuild_flashforge_mappings();
+    FlashforgeUploadOptions flashforge_upload_options() const;
     void pause_print();
     void cancel_print();
     void resume_print();
@@ -708,6 +715,7 @@ private:
     void update_host_controls();
 
     PrinterConnectionSettings& m_settings;
+    ProjectSettings&           m_project_settings;
     SessionOutputSettings&    m_output;
     SessionStore&             m_store;
     Wt::Http::Client&         m_client;
@@ -715,6 +723,7 @@ private:
     std::function<void()>     m_persist_connection;
     std::shared_ptr<std::atomic_bool> m_alive;
     PrinterHostJob            m_printer_job;
+    FlashforgePrepareJob      m_flashforge_job;
     Wt::Signals::connection   m_client_connection;
     Wt::WLineEdit*            m_endpoint{nullptr};
     Wt::WText*                m_serial_label{nullptr};
@@ -746,6 +755,16 @@ private:
     Wt::WContainerWidget*     m_queue_card{nullptr};
     Wt::WContainerWidget*     m_history_card{nullptr};
     Wt::WContainerWidget*     m_webcam_card{nullptr};
+    Wt::WContainerWidget*     m_flashforge_options{nullptr};
+    Wt::WContainerWidget*     m_flashforge_mapping_host{nullptr};
+    Wt::WText*                m_flashforge_status{nullptr};
+    Wt::WCheckBox*            m_flashforge_leveling{nullptr};
+    Wt::WCheckBox*            m_flashforge_timelapse{nullptr};
+    Wt::WCheckBox*            m_flashforge_ifs{nullptr};
+    Wt::WCheckBox*            m_flashforge_flow{nullptr};
+    Wt::WPushButton*          m_flashforge_refresh_button{nullptr};
+    std::vector<Wt::WComboBox*> m_flashforge_mapping_combos;
+    std::vector<std::vector<int>> m_flashforge_combo_slots;
     Wt::WText*                m_status_title{nullptr};
     Wt::WText*                m_status_detail{nullptr};
     Wt::WText*                m_nozzle_temperature{nullptr};
@@ -782,6 +801,14 @@ private:
     PrinterHostType           m_request_host{PrinterHostType::moonraker};
     std::uint64_t             m_upload_sequence{1};
     std::vector<int>          m_queue_ids;
+    std::vector<FlashforgeSlotInfo> m_flashforge_slots;
+    std::vector<FlashforgeFilamentInfo> m_flashforge_filaments;
+    std::vector<int>          m_flashforge_assignments;
+    std::uint64_t             m_flashforge_profile_revision{0};
+    bool                      m_flashforge_prepared{false};
+    bool                      m_flashforge_supports_material_station{false};
+    bool                      m_flashforge_manual_filament_change{false};
+    bool                      m_flashforge_flow_calibration_supported{false};
 };
 
 class ProjectPanel final : public Wt::WContainerWidget

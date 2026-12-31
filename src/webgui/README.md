@@ -601,6 +601,17 @@ for connection tests and start-after-upload requests. Without that pair, the
 client falls back to Flashforge's serial TCP protocol on port 8899. The serial
 number and access code remain in the Wt session and are never sent from browser
 JavaScript or written to project files.
+For local API uploads, the Device panel can read the printer's IFS material
+slots through the same upstream `fetch_material_slots()` implementation used by
+the desktop send dialog. It resolves the selected printer and filament profiles
+through `libslic3r`, limits the mapping to filament tools present in the current
+G-code, then maps each tool to a loaded slot with the same material family and
+closest color. The user can review or change each mapping
+before uploading. Leveling, time-lapse, material-station, flow-calibration and
+mapping selections are sent as server-side `extended_info` headers by
+`Flashforge::upload()`; browser JavaScript never contacts the printer. The
+leveling, time-lapse, IFS and flow-calibration choices persist in the bounded
+HttpOnly connection preference cookies.
 The print queue can be refreshed, started, and edited by removing a selected
 job through Moonraker's queue endpoints. Recent job history can be refreshed
 through Moonraker's history API. Discovered webcam snapshots are fetched by the

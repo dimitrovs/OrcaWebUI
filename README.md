@@ -31,8 +31,8 @@ endorsement.
   operations through `libslic3r`.
 - Native OrcaSlicer printers, processes and filament profiles, including
   multi-filament mappings and per-object settings.
-- Server-side print-host integrations for FlashForge and other upstream
-  supported print hosts.
+- Server-side print-host integrations for FlashForge, including IFS material
+  mapping and local API print options, plus other upstream print hosts.
 - A multi-stage Docker image with HTTP and HTTPS endpoints, persistent
   configuration and optional basic authentication.
 

@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <vector>
 
 namespace orca::web::detail {
@@ -67,6 +68,21 @@ float feature_kind(Slic3r::ExtrusionRole role)
 }
 
 } // namespace
+
+std::vector<std::uint32_t> build_used_filaments(const Slic3r::GCodeProcessorResult& processed)
+{
+    std::set<std::uint32_t> used;
+    for (const auto& entry : processed.layer_filaments)
+        for (const unsigned int filament : entry.first)
+            used.insert(filament);
+    if (used.empty()) {
+        for (const Slic3r::GCodeProcessorResult::MoveVertex& move : processed.moves) {
+            if (move.type != Slic3r::EMoveType::Noop)
+                used.insert(move.extruder_id);
+        }
+    }
+    return {used.begin(), used.end()};
+}
 
 std::shared_ptr<ToolpathPreviewData> build_toolpath_preview(const Slic3r::GCodeProcessorResult& processed)
 {

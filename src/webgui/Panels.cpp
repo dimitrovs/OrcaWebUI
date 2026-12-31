@@ -9300,10 +9300,12 @@ bool printer_host_has_direct_job_control(PrinterHostType host)
 
 } // namespace
 
-DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& settings, SessionOutputSettings& output,
+DevicePanel::DevicePanel(SessionStore& store, ProjectSettings& project_settings,
+                         PrinterConnectionSettings& settings, SessionOutputSettings& output,
                          Wt::Http::Client& client, SessionUpdates& session_updates,
                          std::function<void()> persist_connection)
     : m_settings(settings),
+      m_project_settings(project_settings),
       m_output(output),
       m_store(store),
       m_client(client),
@@ -9349,6 +9351,21 @@ DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& setting
             m_persist_connection();
         m_ready = false;
         m_print_state.clear();
+        m_flashforge_prepared = false;
+        m_flashforge_filaments.clear();
+        m_flashforge_slots.clear();
+        m_flashforge_assignments.clear();
+        if (m_flashforge_mapping_host) {
+            m_flashforge_mapping_host->clear();
+            m_flashforge_mapping_host->setHidden(true);
+        }
+        if (m_flashforge_ifs)
+            m_flashforge_ifs->disable();
+        if (m_flashforge_flow)
+            m_flashforge_flow->setHidden(true);
+        if (m_flashforge_status)
+            m_flashforge_status->setText(
+                "Test the connection, then read the printer material configuration before uploading.");
         reset_monitor();
         update_host_controls();
         update_print_actions();
@@ -9394,6 +9411,54 @@ DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& setting
     m_use_gcode_button = form->addNew<Wt::WPushButton>("Use G-code file");
     m_use_gcode_button->addStyleClass("button button-secondary device-use-file");
     m_use_gcode_button->clicked().connect([this]() { m_gcode_file->upload(); });
+
+    m_flashforge_options = add_container(*form, "device-flashforge-options");
+    add_text(*m_flashforge_options, "Flashforge local API options", "override-section-label");
+    add_text(*m_flashforge_options,
+             "These options are sent through the server-side Flashforge client when both a serial number and access code are configured.",
+             "muted-copy");
+    m_flashforge_leveling = m_flashforge_options->addNew<Wt::WCheckBox>("Level bed before print");
+    m_flashforge_leveling->addStyleClass("travel-toggle device-flashforge-option");
+    m_flashforge_leveling->setChecked(saved.flashforge_leveling_before_print);
+    m_flashforge_timelapse = m_flashforge_options->addNew<Wt::WCheckBox>("Record a time-lapse video");
+    m_flashforge_timelapse->addStyleClass("travel-toggle device-flashforge-option");
+    m_flashforge_timelapse->setChecked(saved.flashforge_time_lapse_video);
+    m_flashforge_ifs = m_flashforge_options->addNew<Wt::WCheckBox>("Enable IFS / material station");
+    m_flashforge_ifs->addStyleClass("travel-toggle device-flashforge-option");
+    m_flashforge_ifs->setChecked(saved.flashforge_use_material_station);
+    m_flashforge_ifs->disable();
+    m_flashforge_flow = m_flashforge_options->addNew<Wt::WCheckBox>("Run flow calibration before print");
+    m_flashforge_flow->addStyleClass("travel-toggle device-flashforge-option");
+    m_flashforge_flow->setChecked(saved.flashforge_flow_calibration);
+    m_flashforge_flow->setHidden(true);
+    m_flashforge_status =
+        add_text(*m_flashforge_options,
+                 "Test the connection, then read the printer material configuration before uploading.", "muted-copy");
+    m_flashforge_refresh_button = m_flashforge_options->addNew<Wt::WPushButton>("Read printer materials");
+    m_flashforge_refresh_button->addStyleClass("button button-secondary device-flashforge-refresh");
+    m_flashforge_refresh_button->clicked().connect([this]() { prepare_flashforge_upload(false); });
+    m_flashforge_mapping_host = add_container(*m_flashforge_options, "device-flashforge-mappings");
+    m_flashforge_mapping_host->setHidden(true);
+    const auto persist_flashforge_options = [this]() {
+        PrinterConnection connection = m_settings.snapshot();
+        connection.flashforge_leveling_before_print = m_flashforge_leveling->isChecked();
+        connection.flashforge_time_lapse_video = m_flashforge_timelapse->isChecked();
+        connection.flashforge_use_material_station = m_flashforge_ifs->isChecked();
+        connection.flashforge_flow_calibration = m_flashforge_flow->isChecked();
+        m_settings.set(std::move(connection));
+        if (m_persist_connection)
+            m_persist_connection();
+    };
+    m_flashforge_leveling->changed().connect(persist_flashforge_options);
+    m_flashforge_timelapse->changed().connect(persist_flashforge_options);
+    m_flashforge_flow->changed().connect(persist_flashforge_options);
+    m_flashforge_ifs->changed().connect([this, persist_flashforge_options]() {
+        persist_flashforge_options();
+        if (m_flashforge_mapping_host)
+            m_flashforge_mapping_host->setHidden(!m_flashforge_ifs->isChecked() ||
+                                                 !m_flashforge_supports_material_station);
+        rebuild_flashforge_mappings();
+    });
 
     auto* actions = add_container(*form, "device-actions");
     m_test_button = actions->addNew<Wt::WPushButton>("Test connection");
@@ -9611,9 +9676,10 @@ DevicePanel::~DevicePanel()
 {
     m_alive->store(false, std::memory_order_release);
     m_printer_job.cancel_and_wait();
+    m_flashforge_job.cancel_and_wait();
     m_client_connection.disconnect();
     if (m_request != Request::none && m_request != Request::test_connection &&
-        m_request != Request::upload_gcode)
+        m_request != Request::upload_gcode && m_request != Request::flashforge_prepare)
         m_updates.release();
     m_client.abort();
 }
@@ -9687,6 +9753,8 @@ void DevicePanel::update_host_controls()
         m_serial_label->setHidden(!flashforge);
     if (m_serial_number)
         m_serial_number->setHidden(!flashforge);
+    if (m_flashforge_options)
+        m_flashforge_options->setHidden(!flashforge);
     if (!m_ready && m_status_detail)
         m_status_detail->setText(std::string("Enter a ") + printer_host_name(host_type) + " address to test the connection.");
 
@@ -9728,6 +9796,10 @@ void DevicePanel::test_connection()
     connection.host = current.host;
     connection.ready = false;
     m_settings.set(connection);
+    m_flashforge_prepared = false;
+    m_flashforge_filaments.clear();
+    m_flashforge_slots.clear();
+    m_flashforge_assignments.clear();
     m_request = Request::test_connection;
     m_request_host = connection.host;
     set_busy(true);
@@ -9780,6 +9852,205 @@ void DevicePanel::finish_test_connection(PrinterHostResult result)
     show_status(true, std::string(printer_host_name(connection.host)) + " reachable",
                 result.message);
     set_busy(false);
+}
+
+void DevicePanel::prepare_flashforge_upload(bool for_upload)
+{
+    if (m_request != Request::none)
+        return;
+    const PrinterConnection connection = m_settings.snapshot();
+    if (connection.host != PrinterHostType::flashforge) {
+        show_status(m_ready, "Flashforge preparation unavailable", "Select Flashforge as the printer host first.");
+        return;
+    }
+    if (!m_ready) {
+        show_status(false, "Test the Flashforge connection first", "Read printer materials after the connection succeeds.");
+        return;
+    }
+    if (connection.serial_number.empty() || connection.api_key.empty()) {
+        show_status(m_ready, "Flashforge local API not configured",
+                    "Enter both the serial number and access code to read IFS slots. Serial uploads remain available.");
+        return;
+    }
+
+    m_request = Request::flashforge_prepare;
+    m_request_host = connection.host;
+    set_busy(true);
+    show_status(false, "Reading Flashforge materials",
+                "The server is requesting the material slots and project filament data.");
+    const ProfileSelection profiles = m_project_settings.snapshot();
+    const std::uint64_t profile_revision = m_project_settings.revision();
+    const std::vector<std::uint32_t> used_filaments = m_output.snapshot().used_filaments;
+    const std::string session_id = Wt::WApplication::instance()->sessionId();
+    const auto alive = m_alive;
+    auto* updates = &m_updates;
+    m_updates.acquire();
+    const bool started = m_flashforge_job.start(
+        {connection.host, connection.endpoint, connection.api_key, connection.serial_number}, profiles,
+        used_filaments,
+        [this, alive, session_id, updates, for_upload, profile_revision](FlashforgePrepareResult result) {
+            post_to_session(session_id, alive,
+                            [this, result = std::move(result), for_upload, profile_revision]() mutable {
+                                finish_flashforge_preparation(std::move(result), for_upload, profile_revision);
+                            },
+                            [updates]() { updates->release(); });
+        });
+    if (!started) {
+        m_request = Request::none;
+        m_updates.release();
+        set_busy(false);
+        show_status(false, "Flashforge material request could not start", "Another printer backend request is running.");
+    }
+}
+
+void DevicePanel::finish_flashforge_preparation(FlashforgePrepareResult result, bool for_upload,
+                                                std::uint64_t profile_revision)
+{
+    m_request = Request::none;
+    set_busy(false);
+    m_flashforge_slots = result.slots;
+    m_flashforge_filaments = result.filaments;
+    m_flashforge_manual_filament_change = result.manual_filament_change;
+    m_flashforge_flow_calibration_supported = result.flow_calibration_supported;
+    m_flashforge_supports_material_station = result.supports_material_station;
+    m_flashforge_profile_revision = profile_revision;
+    m_flashforge_prepared = result.ok;
+
+    if (!result.ok) {
+        m_flashforge_assignments.clear();
+        if (m_flashforge_ifs)
+            m_flashforge_ifs->disable();
+        if (m_flashforge_flow)
+            m_flashforge_flow->setHidden(true);
+        if (m_flashforge_status)
+            m_flashforge_status->setText(result.message);
+        if (m_flashforge_mapping_host)
+            m_flashforge_mapping_host->setHidden(true);
+        show_status(false, "Flashforge materials unavailable", result.message);
+        return;
+    }
+
+    const bool can_use_station = result.supports_material_station && !result.manual_filament_change;
+    if (m_flashforge_ifs) {
+        if (can_use_station)
+            m_flashforge_ifs->enable();
+        else {
+            m_flashforge_ifs->setChecked(false);
+            m_flashforge_ifs->disable();
+        }
+    }
+    if (m_flashforge_flow) {
+        m_flashforge_flow->setHidden(!result.flow_calibration_supported);
+        if (!result.flow_calibration_supported)
+            m_flashforge_flow->setChecked(false);
+    }
+    PrinterConnection connection = m_settings.snapshot();
+    bool options_changed = false;
+    if (!can_use_station && connection.flashforge_use_material_station) {
+        connection.flashforge_use_material_station = false;
+        options_changed = true;
+    }
+    if (!result.flow_calibration_supported && connection.flashforge_flow_calibration) {
+        connection.flashforge_flow_calibration = false;
+        options_changed = true;
+    }
+    if (options_changed) {
+        m_settings.set(std::move(connection));
+        if (m_persist_connection)
+            m_persist_connection();
+    }
+
+    const bool use_station = m_flashforge_ifs && m_flashforge_ifs->isChecked() && can_use_station;
+    if (use_station) {
+        m_flashforge_assignments = auto_assign_flashforge_slots(result.filaments, result.slots);
+        rebuild_flashforge_mappings();
+        if (m_flashforge_mapping_host)
+            m_flashforge_mapping_host->setHidden(false);
+    } else {
+        m_flashforge_assignments.assign(result.filaments.size(), 0);
+        if (m_flashforge_mapping_host) {
+            m_flashforge_mapping_host->clear();
+            m_flashforge_mapping_host->setHidden(true);
+        }
+    }
+    if (m_flashforge_status)
+        m_flashforge_status->setText(result.message);
+    show_status(true, "Flashforge materials ready",
+                for_upload ? "Review the material mapping and click Upload and start again." : result.message);
+}
+
+void DevicePanel::rebuild_flashforge_mappings()
+{
+    m_flashforge_mapping_combos.clear();
+    m_flashforge_combo_slots.clear();
+    if (!m_flashforge_mapping_host)
+        return;
+    m_flashforge_mapping_host->clear();
+    if (!m_flashforge_prepared || !m_flashforge_supports_material_station ||
+        !m_flashforge_ifs || !m_flashforge_ifs->isChecked()) {
+        m_flashforge_mapping_host->setHidden(true);
+        return;
+    }
+    if (m_flashforge_filaments.empty()) {
+        add_text(*m_flashforge_mapping_host,
+                 "No project filament profiles are selected. Complete printer setup before printing with IFS.",
+                 "muted-copy");
+        return;
+    }
+    if (m_flashforge_assignments.size() != m_flashforge_filaments.size())
+        m_flashforge_assignments = auto_assign_flashforge_slots(m_flashforge_filaments, m_flashforge_slots);
+
+    for (std::size_t index = 0; index < m_flashforge_filaments.size(); ++index) {
+        const FlashforgeFilamentInfo& filament = m_flashforge_filaments[index];
+        auto* row = add_container(*m_flashforge_mapping_host, "device-flashforge-mapping-row");
+        const std::string label = "Filament " + std::to_string(filament.tool_id + 1) + ": " + filament.type +
+                                  (filament.label.empty() ? std::string{} : " / " + filament.label);
+        add_text(*row, label, "override-label");
+        auto* combo = row->addNew<Wt::WComboBox>();
+        combo->addStyleClass("profile-combo device-flashforge-slot-combo");
+        combo->addItem("Not assigned");
+        std::vector<int> slot_ids{0};
+        int selected = 0;
+        for (const FlashforgeSlotInfo& slot : m_flashforge_slots) {
+            if (!slot.has_filament || !flashforge_slot_matches_filament(slot, filament))
+                continue;
+            const std::string color = slot.material_color.empty() ? std::string{} : " / " + slot.material_color;
+            combo->addItem("IFS slot " + std::to_string(slot.slot_id) + ": " + slot.material_name + color);
+            slot_ids.push_back(slot.slot_id);
+            if (index < m_flashforge_assignments.size() && m_flashforge_assignments[index] == slot.slot_id)
+                selected = static_cast<int>(slot_ids.size()) - 1;
+        }
+        combo->setCurrentIndex(selected);
+        const std::size_t row_index = m_flashforge_mapping_combos.size();
+        m_flashforge_mapping_combos.push_back(combo);
+        m_flashforge_combo_slots.push_back(std::move(slot_ids));
+        combo->changed().connect([this, combo, row_index]() {
+            if (row_index >= m_flashforge_combo_slots.size() ||
+                row_index >= m_flashforge_assignments.size())
+                return;
+            const int selected_index = combo->currentIndex();
+            const auto& ids = m_flashforge_combo_slots[row_index];
+            if (selected_index >= 0 && static_cast<std::size_t>(selected_index) < ids.size())
+                m_flashforge_assignments[row_index] = ids[static_cast<std::size_t>(selected_index)];
+            else
+                m_flashforge_assignments[row_index] = 0;
+        });
+    }
+    m_flashforge_mapping_host->setHidden(false);
+}
+
+FlashforgeUploadOptions DevicePanel::flashforge_upload_options() const
+{
+    FlashforgeUploadOptions options;
+    options.leveling_before_print = m_flashforge_leveling && m_flashforge_leveling->isChecked();
+    options.time_lapse_video = m_flashforge_timelapse && m_flashforge_timelapse->isChecked();
+    options.use_material_station = m_flashforge_prepared && m_flashforge_ifs && m_flashforge_ifs->isChecked() &&
+                                   m_flashforge_supports_material_station && !m_flashforge_manual_filament_change;
+    options.flow_calibration = m_flashforge_prepared && m_flashforge_flow_calibration_supported &&
+                               m_flashforge_flow && m_flashforge_flow->isChecked();
+    options.slot_mapping = options.use_material_station ? m_flashforge_assignments
+        : std::vector<int>(m_flashforge_filaments.size(), 0);
+    return options;
 }
 
 void DevicePanel::refresh_status()
@@ -9851,6 +10122,27 @@ void DevicePanel::upload_gcode()
         return;
     }
     const PrinterConnection connection = m_settings.snapshot();
+    const bool flashforge_local = connection.host == PrinterHostType::flashforge &&
+                                  !connection.serial_number.empty() && !connection.api_key.empty();
+    FlashforgeUploadOptions flashforge_options;
+    FlashforgePrepareResult flashforge_prepared;
+    if (flashforge_local) {
+        if (!m_flashforge_prepared || m_flashforge_profile_revision != m_project_settings.revision()) {
+            prepare_flashforge_upload(true);
+            return;
+        }
+        flashforge_prepared.ok = true;
+        flashforge_prepared.supports_material_station = m_flashforge_supports_material_station;
+        flashforge_prepared.flow_calibration_supported = m_flashforge_flow_calibration_supported;
+        flashforge_prepared.manual_filament_change = m_flashforge_manual_filament_change;
+        flashforge_prepared.slots = m_flashforge_slots;
+        flashforge_prepared.filaments = m_flashforge_filaments;
+        flashforge_options = flashforge_upload_options();
+        if (const auto validation_error = validate_flashforge_upload(flashforge_options, flashforge_prepared)) {
+            show_status(false, "Flashforge material mapping required", *validation_error);
+            return;
+        }
+    }
     std::error_code error;
     if (!std::filesystem::is_regular_file(output.path, error) || error) {
         show_status(m_ready, "G-code could not be read", "Open the file again or create a new slice.");
@@ -9879,9 +10171,12 @@ void DevicePanel::upload_gcode()
     auto* updates = &m_updates;
     auto last_bucket = std::make_shared<std::atomic<int>>(-1);
     m_updates.acquire();
+    PrinterHostRequest host_request{connection.host, connection.endpoint, connection.api_key,
+                                    connection.serial_number};
+    if (flashforge_local)
+        host_request.extended_info = make_flashforge_extended_info(flashforge_options, flashforge_prepared);
     const bool started = m_printer_job.start_upload(
-        {connection.host, connection.endpoint, connection.api_key, connection.serial_number}, staged,
-        output.filename,
+        host_request, staged, output.filename,
         [this, alive, session_id, last_bucket, host_name](
             std::size_t sent, std::size_t total) {
             if (total == 0 || total == static_cast<std::size_t>(-1))
@@ -10653,7 +10948,8 @@ void DevicePanel::set_busy(bool busy)
                                        m_upload_print_button, m_pause_button, m_resume_button,
                                        m_cancel_button,
                                        m_refresh_queue_button, m_start_queue_button, m_remove_queue_button,
-                                       m_refresh_history_button, m_discover_webcam_button, m_refresh_webcam_button}) {
+                                       m_refresh_history_button, m_discover_webcam_button, m_refresh_webcam_button,
+                                       m_flashforge_refresh_button}) {
             if (button)
                 button->disable();
         }
@@ -10680,6 +10976,14 @@ void DevicePanel::update_print_actions()
         m_refresh_button->enable();
     else
         m_refresh_button->disable();
+    const PrinterConnection connection = m_settings.snapshot();
+    if (m_flashforge_refresh_button) {
+        if (m_ready && host_type == PrinterHostType::flashforge &&
+            !connection.serial_number.empty() && !connection.api_key.empty())
+            m_flashforge_refresh_button->enable();
+        else
+            m_flashforge_refresh_button->disable();
+    }
 
     if (m_ready && moonraker)
         m_refresh_queue_button->enable();

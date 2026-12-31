@@ -1,14 +1,19 @@
 #pragma once
 
 #include "../model/PrinterConnection.hpp"
+#include "../model/ProjectSettings.hpp"
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace orca::web {
 
@@ -18,6 +23,7 @@ struct PrinterHostRequest
     std::string     endpoint;
     std::string     api_key;
     std::string     serial_number;
+    std::map<std::string, std::string> extended_info;
 };
 
 struct PrinterHostResult
@@ -27,6 +33,42 @@ struct PrinterHostResult
 };
 
 using PrinterHostProgressCallback = std::function<void(std::size_t sent, std::size_t total)>;
+
+struct FlashforgeSlotInfo
+{
+    int         slot_id{0};
+    bool        has_filament{false};
+    std::string material_name;
+    std::string material_color;
+};
+
+struct FlashforgeFilamentInfo
+{
+    int         tool_id{-1};
+    std::string label;
+    std::string type;
+    std::string color;
+};
+
+struct FlashforgePrepareResult
+{
+    bool        ok{false};
+    std::string message;
+    bool        supports_material_station{false};
+    bool        flow_calibration_supported{false};
+    bool        manual_filament_change{false};
+    std::vector<FlashforgeSlotInfo>     slots;
+    std::vector<FlashforgeFilamentInfo> filaments;
+};
+
+struct FlashforgeUploadOptions
+{
+    bool             leveling_before_print{true};
+    bool             time_lapse_video{false};
+    bool             use_material_station{false};
+    bool             flow_calibration{false};
+    std::vector<int> slot_mapping;
+};
 
 // Runs OrcaSlicer's upstream PrintHost clients. The synchronous curl calls
 // belong on a worker thread; DevicePanel marshals their results back to its Wt
@@ -38,6 +80,19 @@ PrinterHostResult upload_printer_file(const PrinterHostRequest& request,
                                       const std::string& upload_name,
                                       PrinterHostProgressCallback progress = {},
                                       std::atomic_bool* canceled = nullptr);
+
+FlashforgePrepareResult prepare_flashforge_host(const PrinterHostRequest& request,
+                                                const ProfileSelection& profiles,
+                                                const std::vector<std::uint32_t>& used_filaments = {});
+bool flashforge_slot_matches_filament(const FlashforgeSlotInfo& slot,
+                                      const FlashforgeFilamentInfo& filament);
+std::vector<int> auto_assign_flashforge_slots(const std::vector<FlashforgeFilamentInfo>& filaments,
+                                              const std::vector<FlashforgeSlotInfo>& slots);
+std::optional<std::string> validate_flashforge_upload(const FlashforgeUploadOptions& options,
+                                                      const FlashforgePrepareResult& prepared);
+std::map<std::string, std::string> make_flashforge_extended_info(
+    const FlashforgeUploadOptions& options,
+    const FlashforgePrepareResult& prepared);
 
 class PrinterHostJob
 {
@@ -72,6 +127,31 @@ private:
     std::mutex        m_worker_mutex;
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_canceled{false};
+};
+
+class FlashforgePrepareJob
+{
+public:
+    using CompleteCallback = std::function<void(FlashforgePrepareResult)>;
+
+    FlashforgePrepareJob();
+    ~FlashforgePrepareJob();
+
+    FlashforgePrepareJob(const FlashforgePrepareJob&) = delete;
+    FlashforgePrepareJob& operator=(const FlashforgePrepareJob&) = delete;
+
+    bool start(const PrinterHostRequest& request, ProfileSelection profiles,
+               std::vector<std::uint32_t> used_filaments, CompleteCallback complete);
+
+    void cancel();
+    void cancel_and_wait();
+    bool running() const;
+
+private:
+    std::thread        m_worker;
+    std::mutex         m_worker_mutex;
+    std::atomic<bool>  m_running{false};
+    std::atomic<bool>  m_canceled{false};
 };
 
 } // namespace orca::web

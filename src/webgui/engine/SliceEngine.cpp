@@ -160,6 +160,7 @@ SliceResult slice_files(const std::vector<ModelFile>& inputs,
         result.statistics.used_filament_mm     = print.print_statistics().total_used_filament;
         result.statistics.filament_weight_g    = print.print_statistics().total_weight;
         result.toolpaths                        = build_toolpath_preview(processed);
+        result.used_filaments                   = build_used_filaments(processed);
         std::error_code size_error;
         const auto size = std::filesystem::file_size(result.gcode_path, size_error);
         if (!size_error)

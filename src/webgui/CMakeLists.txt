@@ -194,7 +194,7 @@ if (TARGET libslic3r)
     )
     target_compile_features(orcaslicer_webgui_printers PUBLIC cxx_std_17)
     target_link_libraries(orcaslicer_webgui_printers PRIVATE
-        libslic3r libcurl OpenSSL::SSL OpenSSL::Crypto
+        orcaslicer_webgui_engine libslic3r libcurl OpenSSL::SSL OpenSSL::Crypto
     )
 endif ()
 

@@ -2854,6 +2854,43 @@ input {
     margin-bottom: 5px;
 }
 
+.device-flashforge-options {
+    display: grid;
+    margin-top: 14px;
+    padding: 14px;
+    gap: 7px;
+    border: 1px solid var(--line-soft);
+    border-radius: 10px;
+    background: var(--inset-bg);
+}
+
+.device-flashforge-option {
+    margin-top: 2px;
+}
+
+.device-flashforge-refresh {
+    justify-self: start;
+    margin-top: 4px;
+}
+
+.device-flashforge-mappings {
+    display: grid;
+    margin-top: 7px;
+    gap: 9px;
+}
+
+.device-flashforge-mapping-row {
+    display: grid;
+    min-width: 0;
+    gap: 5px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line-soft);
+}
+
+.device-flashforge-slot-combo {
+    width: 100%;
+}
+
 .device-job-actions {
     display: flex;
     margin-top: 24px;

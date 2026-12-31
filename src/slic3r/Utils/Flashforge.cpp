@@ -11,6 +11,7 @@
 #include <boost/asio/ip/address_v4.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/filesystem/operations.hpp>
+#include <cctype>
 #include <cstring>
 #include <ctime>
 #include <chrono>
@@ -220,6 +221,45 @@ std::string sanitize_flashforge_filename(const std::string& filename, const std:
 }
 
 } // namespace
+
+std::string flashforge_normalize_material(const std::string& material_name)
+{
+    std::string normalized = boost::to_upper_copy(material_name);
+    normalized.erase(std::remove_if(normalized.begin(), normalized.end(), [](unsigned char ch) {
+        return !std::isalnum(ch);
+    }), normalized.end());
+
+    if (normalized.empty())
+        return {};
+    if (normalized.find("SILK") != std::string::npos)
+        return "SILK";
+    if (normalized.find("PLA") != std::string::npos && normalized.find("CF") != std::string::npos)
+        return "PLACF";
+    if (normalized.find("PETG") != std::string::npos && normalized.find("CF") != std::string::npos)
+        return "PETGCF";
+    if (normalized == "PLA" || normalized == "PLA+" || normalized == "PLAPLUS" ||
+        normalized.find("PLA") != std::string::npos)
+        return "PLA";
+    if (normalized == "ABS" || normalized.find("ABS") != std::string::npos)
+        return "ABS";
+    if (normalized == "ASA" || normalized.find("ASA") != std::string::npos)
+        return "ABS";
+    if (normalized.find("PETG") != std::string::npos)
+        return "PETG";
+    if (normalized.find("TPU") != std::string::npos || normalized.find("TPE") != std::string::npos ||
+        normalized.find("FLEX") != std::string::npos)
+        return "TPU";
+    return normalized;
+}
+
+bool flashforge_slot_matches_filament(const FlashforgeMaterialSlot& slot, const std::string& filament_type)
+{
+    if (!slot.has_filament)
+        return false;
+    const std::string project_material = flashforge_normalize_material(filament_type);
+    const std::string slot_material    = flashforge_normalize_material(slot.material_name);
+    return !project_material.empty() && project_material == slot_material;
+}
 
 Flashforge::Flashforge(DynamicPrintConfig* config)
     : m_host()

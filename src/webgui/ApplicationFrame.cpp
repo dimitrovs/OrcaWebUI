@@ -642,7 +642,8 @@ void ApplicationFrame::show_workspace(Workspace workspace)
         break;
     }
     case Workspace::device:
-        m_content->addNew<DevicePanel>(m_store, m_printer_connection, m_session_output, m_device_client,
+        m_content->addNew<DevicePanel>(m_store, m_project_settings, m_printer_connection, m_session_output,
+                                       m_device_client,
                                        m_session_updates, [this]() {
                                            store_connection_preferences(
                                                m_printer_connection.snapshot(), m_web_preferences.snapshot());
@@ -1277,7 +1278,7 @@ void ApplicationFrame::start_plate_slice(std::uint64_t plate_id, std::size_t bat
                     const bool result_current = slice_result_is_current(completed);
                     if (completed.success && result_current) {
                         m_session_output.set({completed.gcode_path, completed.gcode_path.filename().string(),
-                                              completed.statistics.gcode_bytes, true});
+                                              completed.statistics.gcode_bytes, true, completed.used_filaments});
                     }
                     if (m_preview_panel && m_store.active_plate_id() == plate_id) {
                         if (result_current)
@@ -1540,7 +1541,7 @@ bool ApplicationFrame::open_gcode_file(const std::filesystem::path& spool_path, 
                     }
                     const SliceResult& completed = *m_imported_gcode_state.result;
                     if (completed.success) {
-                        m_session_output.set({stored_path, display_name, bytes, false});
+                        m_session_output.set({stored_path, display_name, bytes, false, completed.used_filaments});
                         show_notice("G-code opened. Toolpaths are ready in Preview.", NoticeKind::success);
                     } else {
                         std::error_code remove_error;
@@ -1602,6 +1603,10 @@ void ApplicationFrame::load_connection_preferences()
     load_interval("orca_status_interval", connection.status_refresh_seconds);
     load_bool("orca_webcam_refresh", connection.webcam_auto_refresh);
     load_interval("orca_webcam_interval", connection.webcam_refresh_seconds);
+    load_bool("orca_flashforge_leveling", connection.flashforge_leveling_before_print);
+    load_bool("orca_flashforge_timelapse", connection.flashforge_time_lapse_video);
+    load_bool("orca_flashforge_ifs", connection.flashforge_use_material_station);
+    load_bool("orca_flashforge_flow", connection.flashforge_flow_calibration);
     if (const std::string* host = application->environment().getCookie("orca_printer_host")) {
         PrinterHostType saved_host = PrinterHostType::moonraker;
         if (parse_printer_host_cookie(*host, saved_host))
@@ -1727,6 +1732,10 @@ void ApplicationFrame::store_connection_preferences(const PrinterConnection& con
     store("orca_printer_host", printer_host_cookie_value(connection.host));
     store("orca_webcam_refresh", connection.webcam_auto_refresh ? "1" : "0");
     store("orca_webcam_interval", std::to_string(connection.webcam_refresh_seconds));
+    store("orca_flashforge_leveling", connection.flashforge_leveling_before_print ? "1" : "0");
+    store("orca_flashforge_timelapse", connection.flashforge_time_lapse_video ? "1" : "0");
+    store("orca_flashforge_ifs", connection.flashforge_use_material_station ? "1" : "0");
+    store("orca_flashforge_flow", connection.flashforge_flow_calibration ? "1" : "0");
     store("orca_color_theme", preferences.color_theme == ColorTheme::dark ? "dark"
                                  : preferences.color_theme == ColorTheme::light ? "light"
                                                                                    : "system");

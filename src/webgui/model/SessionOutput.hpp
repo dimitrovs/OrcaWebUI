@@ -5,6 +5,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace orca::web {
 
@@ -14,6 +15,7 @@ struct PrintableOutput
     std::string           filename;
     std::uint64_t         bytes{0};
     bool                  from_slice{false};
+    std::vector<std::uint32_t> used_filaments;
 
     bool valid() const { return !path.empty() && !filename.empty(); }
 };

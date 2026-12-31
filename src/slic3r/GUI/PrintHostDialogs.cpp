@@ -1112,12 +1112,8 @@ const FilamentInfo* FlashforgePrintHostSendDialog::find_filament_by_tool_id(int 
 
 bool FlashforgePrintHostSendDialog::slot_matches_filament(const Slic3r::FlashforgeMaterialSlot& slot, const FilamentInfo& filament) const
 {
-    if (!slot.has_filament)
-        return false;
-
-    const std::string project_material = normalize_material(!filament.type.empty() ? filament.type : filament.get_display_filament_type());
-    const std::string slot_material    = normalize_material(slot.material_name);
-    return !project_material.empty() && !slot_material.empty() && project_material == slot_material;
+    return Slic3r::flashforge_slot_matches_filament(
+        slot, !filament.type.empty() ? filament.type : filament.get_display_filament_type());
 }
 
 bool FlashforgePrintHostSendDialog::validate_before_close()
@@ -1151,41 +1147,6 @@ bool FlashforgePrintHostSendDialog::validate_before_close()
     }
 
     return true;
-}
-
-std::string FlashforgePrintHostSendDialog::normalize_material(const std::string& material) const
-{
-    std::string normalized = boost::to_upper_copy(material);
-    normalized.erase(std::remove_if(normalized.begin(), normalized.end(), [](unsigned char ch) { return !std::isalnum(ch); }), normalized.end());
-
-    if (normalized.empty())
-        return {};
-
-    if (normalized.find("SILK") != std::string::npos)
-        return "SILK";
-
-    if (normalized.find("PLA") != std::string::npos && normalized.find("CF") != std::string::npos)
-        return "PLACF";
-    if (normalized.find("PETG") != std::string::npos && normalized.find("CF") != std::string::npos)
-        return "PETGCF";
-
-    if (normalized == "PLA" || normalized == "PLA+" || normalized == "PLAPLUS")
-        return "PLA";
-    if (normalized.find("PLA") != std::string::npos)
-        return "PLA";
-
-    if (normalized == "ABS" || normalized.find("ABS") != std::string::npos)
-        return "ABS";
-    if (normalized == "ASA" || normalized.find("ASA") != std::string::npos)
-        return "ABS";
-
-    if (normalized.find("PETG") != std::string::npos)
-        return "PETG";
-
-    if (normalized.find("TPU") != std::string::npos || normalized.find("TPE") != std::string::npos || normalized.find("FLEX") != std::string::npos)
-        return "TPU";
-
-    return normalized;
 }
 
 wxColour FlashforgePrintHostSendDialog::to_wx_colour(const std::string& color) const
