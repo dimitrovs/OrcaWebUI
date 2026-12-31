@@ -31,6 +31,7 @@ public:
         measure,
         lay_on_face,
         brim_ears,
+        paint,
     };
 
     using PickCallback = std::function<void(ModelPickHit, bool additive)>;

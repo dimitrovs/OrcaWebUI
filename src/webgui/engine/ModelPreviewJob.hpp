@@ -2,6 +2,7 @@
 
 #include "model/SessionStore.hpp"
 #include "model/ModelStructure.hpp"
+#include "model/ModelPaint.hpp"
 
 #include <array>
 #include <atomic>
@@ -22,6 +23,7 @@ struct ModelPreviewRange
     std::size_t   vertex_count{0};
     float         minimum[3]{0.0f, 0.0f, 0.0f};
     float         maximum[3]{0.0f, 0.0f, 0.0f};
+    std::size_t   first_triangle{0};
 };
 
 struct ModelPreviewModifierRange
@@ -33,6 +35,25 @@ struct ModelPreviewModifierRange
     std::size_t   object_index{0};
     std::size_t   part_index{0};
     std::size_t   instance_index{0};
+};
+
+struct ModelPreviewTriangleSource
+{
+    std::uint64_t model_id{0};
+    std::size_t   object_index{0};
+    std::size_t   part_index{0};
+    std::size_t   instance_index{0};
+    std::size_t   triangle_index{0};
+};
+
+struct ModelPreviewPaintRange
+{
+    std::size_t    first_vertex{0};
+    std::size_t    vertex_count{0};
+    ModelPaintKind kind{ModelPaintKind::support};
+    std::uint8_t   paint_state{1};
+    std::uint8_t   filament_slot{0};
+    std::uint64_t  model_id{0};
 };
 
 struct ModelPreviewInstanceTransform
@@ -50,6 +71,8 @@ struct ModelPreviewData
     std::vector<float>            vertices;
     std::vector<ModelPreviewRange> model_ranges;
     std::vector<ModelPreviewModifierRange> modifier_ranges;
+    std::vector<ModelPreviewTriangleSource> triangle_sources;
+    std::vector<ModelPreviewPaintRange> paint_ranges;
     std::vector<ModelPreviewInstanceTransform> instance_transforms;
     std::size_t                    bed_first_vertex{0};
     std::size_t                    bed_vertex_count{0};

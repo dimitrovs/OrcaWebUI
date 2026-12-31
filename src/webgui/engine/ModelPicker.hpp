@@ -18,6 +18,7 @@ struct ModelPickHit
     std::size_t   object_index{0};
     std::size_t   part_index{0};
     std::size_t   instance_index{0};
+    std::size_t   triangle_index{0};
     std::uint8_t  modifier_kind{0};
     double        distance{0.0};
     std::array<double, 3> position{};

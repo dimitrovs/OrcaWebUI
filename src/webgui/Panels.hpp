@@ -23,6 +23,7 @@
 #include "engine/ModelSplitJob.hpp"
 #include "engine/ModelRepairJob.hpp"
 #include "engine/ModelArrangeJob.hpp"
+#include "engine/ModelPaintJob.hpp"
 #include "engine/ModelReplaceJob.hpp"
 #include "SessionUpdates.hpp"
 #include "ModelViewport.hpp"
@@ -161,7 +162,8 @@ public:
                  AutoOrientJob& auto_orient_job, ModelCutJob& model_cut_job,
                  ModelSimplifyJob& model_simplify_job, ModelBooleanJob& model_boolean_job,
                  ModelSplitJob& model_split_job, ModelRepairJob& model_repair_job,
-                 ModelArrangeJob& model_arrange_job, ModelReplaceJob& model_replace_job,
+                 ModelArrangeJob& model_arrange_job, ModelPaintJob& model_paint_job,
+                 ModelReplaceJob& model_replace_job,
                  NoticeCallback notify,
                  std::function<void(const ProfileSelection&)> persist_profile,
                  std::function<void()> project_changed);
@@ -327,6 +329,11 @@ private:
     void handle_brim_ear_pick(const ModelPickHit& hit);
     void render_brim_ear_controls();
     void update_brim_ear_view();
+    void configure_paint_action_combo();
+    void render_paint_controls();
+    void handle_paint_pick(const ModelPickHit& hit);
+    void start_model_paint(const ModelPickHit& hit);
+    void finish_model_paint(std::uint64_t generation, ModelPaintResult result);
     void set_brim_type_painted(std::uint64_t model_id, std::size_t object_index);
     void create_model_split_controls(Wt::WContainerWidget* parent, const ModelFile& model,
                                      std::size_t object_index, const ModelObjectState& object);
@@ -359,6 +366,7 @@ private:
     ModelSplitJob&              m_model_split_job;
     ModelRepairJob&             m_model_repair_job;
     ModelArrangeJob&            m_model_arrange_job;
+    ModelPaintJob&              m_model_paint_job;
     ModelReplaceJob&            m_model_replace_job;
     NoticeCallback              m_notify;
     std::function<void(const ProfileSelection&)> m_persist_profile;
@@ -416,6 +424,13 @@ private:
     bool                        m_model_arrange_running{false};
     std::string                 m_model_arrange_status;
     NoticeKind                  m_model_arrange_status_kind{NoticeKind::information};
+    std::uint64_t               m_model_paint_generation{0};
+    std::uint64_t               m_model_paint_plate_id{0};
+    std::uint64_t               m_model_paint_input_fingerprint{0};
+    std::uint64_t               m_model_paint_model_id{0};
+    bool                        m_model_paint_running{false};
+    std::string                 m_model_paint_status;
+    NoticeKind                  m_model_paint_status_kind{NoticeKind::information};
     std::uint64_t               m_model_replace_generation{0};
     std::uint64_t               m_model_replace_plate_id{0};
     std::uint64_t               m_model_replace_input_fingerprint{0};
@@ -443,7 +458,15 @@ private:
     Wt::WPushButton*             m_measure_tool_button{nullptr};
     Wt::WPushButton*             m_lay_on_face_tool_button{nullptr};
     Wt::WPushButton*             m_brim_ears_tool_button{nullptr};
+    Wt::WPushButton*             m_paint_tool_button{nullptr};
     Wt::WContainerWidget*        m_brim_ear_controls{nullptr};
+    Wt::WContainerWidget*        m_paint_controls{nullptr};
+    Wt::WComboBox*               m_paint_kind_combo{nullptr};
+    Wt::WComboBox*               m_paint_action_combo{nullptr};
+    Wt::WLineEdit*               m_paint_filament_slot{nullptr};
+    ModelPaintKind               m_paint_kind{ModelPaintKind::support};
+    int                          m_paint_action{1};
+    int                          m_paint_filament_slot_value{1};
     double                       m_brim_ear_radius{4.0};
     std::optional<ModelPickMatrix4> m_preview_camera_override;
     std::vector<ModelPickHit>    m_measurement_points;

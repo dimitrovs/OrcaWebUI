@@ -178,7 +178,7 @@ Vec3 vertex_at(const ModelPreviewData& data, std::size_t vertex)
 }
 
 bool hit_range(const ModelPreviewData& data, const Ray& ray, std::size_t first_vertex, std::size_t vertex_count,
-               double& distance, Vec3& position, Vec3& normal)
+               double& distance, Vec3& position, Vec3& normal, std::size_t* triangle_index = nullptr)
 {
     const std::size_t total_vertices = data.vertices.size() / 6;
     if (first_vertex > total_vertices || vertex_count > total_vertices - first_vertex)
@@ -188,6 +188,7 @@ bool hit_range(const ModelPreviewData& data, const Ray& ray, std::size_t first_v
     Vec3 nearest_first{};
     Vec3 nearest_second{};
     Vec3 nearest_third{};
+    std::size_t nearest_triangle = 0;
     for (std::size_t vertex = first_vertex; vertex + 2 < end; vertex += 3) {
         const Vec3 first = vertex_at(data, vertex);
         const Vec3 second = vertex_at(data, vertex + 1);
@@ -202,6 +203,7 @@ bool hit_range(const ModelPreviewData& data, const Ray& ray, std::size_t first_v
             nearest_first = first;
             nearest_second = second;
             nearest_third = third;
+            nearest_triangle = (vertex - first_vertex) / 3;
         }
     }
     if (!std::isfinite(nearest))
@@ -214,6 +216,8 @@ bool hit_range(const ModelPreviewData& data, const Ray& ray, std::size_t first_v
     normal = length > 1.0e-12 ? Vec3{geometric_normal[0] / length, geometric_normal[1] / length,
                                      geometric_normal[2] / length}
                               : Vec3{0.0, 0.0, 0.0};
+    if (triangle_index)
+        *triangle_index = nearest_triangle;
     return true;
 }
 
@@ -238,7 +242,7 @@ std::optional<ModelPickHit> pick_model(const ModelPreviewData& data, const Model
             continue;
         best_distance = distance;
         modifier_hit = ModelPickHit{range.model_id, range.object_index, range.part_index, range.instance_index,
-                                    range.kind, distance};
+                                    0, range.kind, distance};
         modifier_hit->position = position;
         modifier_hit->normal = normal;
     }
@@ -251,11 +255,21 @@ std::optional<ModelPickHit> pick_model(const ModelPreviewData& data, const Model
         double distance = 0.0;
         Vec3 position;
         Vec3 normal;
-        if (!hit_range(data, ray, range.first_vertex, range.vertex_count, distance, position, normal) ||
+        std::size_t local_triangle = 0;
+        if (!hit_range(data, ray, range.first_vertex, range.vertex_count, distance, position, normal,
+                       &local_triangle) ||
             distance >= best_distance)
             continue;
         best_distance = distance;
-        model_hit = ModelPickHit{range.model_id, 0, 0, 0, 0, distance};
+        ModelPickHit hit{range.model_id, 0, 0, 0, local_triangle, 0, distance};
+        if (range.first_triangle + local_triangle < data.triangle_sources.size()) {
+            const ModelPreviewTriangleSource& source = data.triangle_sources[range.first_triangle + local_triangle];
+            hit.object_index = source.object_index;
+            hit.part_index = source.part_index;
+            hit.instance_index = source.instance_index;
+            hit.triangle_index = source.triangle_index;
+        }
+        model_hit = hit;
         model_hit->position = position;
         model_hit->normal = normal;
     }

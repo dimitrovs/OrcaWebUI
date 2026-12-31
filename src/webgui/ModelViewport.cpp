@@ -328,6 +328,7 @@ void ModelViewport::set_tool(ViewportTool tool)
     removeStyleClass("measure-tool");
     removeStyleClass("lay-on-face-tool");
     removeStyleClass("brim-ears-tool");
+    removeStyleClass("paint-tool");
     if (tool == ViewportTool::move)
         addStyleClass("move-tool");
     else if (tool == ViewportTool::rotate)
@@ -340,6 +341,8 @@ void ModelViewport::set_tool(ViewportTool tool)
         addStyleClass("lay-on-face-tool");
     else if (tool == ViewportTool::brim_ears)
         addStyleClass("brim-ears-tool");
+    else if (tool == ViewportTool::paint)
+        addStyleClass("paint-tool");
     m_handler_dirty = true;
     if (m_camera_matrix.initialized())
         repaintGL(Wt::GLClientSideRenderer::UPDATE_GL | Wt::GLClientSideRenderer::PAINT_GL);
@@ -787,6 +790,56 @@ void ModelViewport::paintGL()
         uniform3f(m_color, 0.24, 0.31, 0.38);
         drawArrays(TRIANGLES, static_cast<int>(m_data->bed_first_vertex),
                    static_cast<unsigned>(m_data->bed_vertex_count));
+    }
+    if (!m_data->paint_ranges.empty()) {
+        enable(BLEND);
+        blendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA);
+        disable(DEPTH_TEST);
+        static constexpr double filament_colors[][3]{
+            {0.28, 0.58, 0.96},
+            {0.97, 0.52, 0.20},
+            {0.27, 0.78, 0.50},
+            {0.85, 0.36, 0.80},
+            {0.18, 0.76, 0.88},
+            {0.98, 0.79, 0.22},
+            {0.91, 0.30, 0.33},
+            {0.55, 0.44, 0.91},
+        };
+        uniform1f(m_alpha, 0.58);
+        for (const ModelPreviewPaintRange& range : m_data->paint_ranges) {
+            switch (range.kind) {
+            case ModelPaintKind::support:
+                if (range.paint_state == 2)
+                    uniform3f(m_color, 0.92, 0.25, 0.23);
+                else
+                    uniform3f(m_color, 0.25, 0.82, 0.48);
+                break;
+            case ModelPaintKind::seam:
+                if (range.paint_state == 2)
+                    uniform3f(m_color, 0.95, 0.40, 0.20);
+                else
+                    uniform3f(m_color, 0.25, 0.62, 0.98);
+                break;
+            case ModelPaintKind::fuzzy_skin:
+                uniform3f(m_color, 0.98, 0.82, 0.22);
+                break;
+            case ModelPaintKind::filament: {
+                const std::size_t slot = range.filament_slot == 0 ? 0 : range.filament_slot - 1;
+                const double* color = filament_colors[slot % std::size(filament_colors)];
+                uniform3f(m_color, color[0], color[1], color[2]);
+                break;
+            }
+            }
+            if (movable(range.model_id))
+                uniformMatrix4(m_model, m_model_matrix);
+            else
+                uniformMatrix4(m_model, identity);
+            drawArrays(TRIANGLES, static_cast<int>(range.first_vertex),
+                       static_cast<unsigned>(range.vertex_count));
+        }
+        enable(DEPTH_TEST);
+        disable(BLEND);
+        uniform1f(m_alpha, 1.0);
     }
     if (!m_data->modifier_ranges.empty()) {
         enable(BLEND);

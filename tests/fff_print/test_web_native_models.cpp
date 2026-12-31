@@ -3,6 +3,8 @@
 #include "engine/ModelArrangeJob.hpp"
 #include "engine/ModelBooleanJob.hpp"
 #include "engine/ModelCutJob.hpp"
+#include "engine/ModelPaintJob.hpp"
+#include "engine/ModelPreviewJob.hpp"
 #include "engine/ModelRepairJob.hpp"
 #include "engine/ModelReplaceJob.hpp"
 #include "engine/ModelSimplifyJob.hpp"
@@ -241,6 +243,127 @@ TEST_CASE("Native plane cutting writes loadable pieces that can be sliced", "[We
     REQUIRE(sliced.success);
     CHECK(sliced.statistics.gcode_bytes > 0);
     CHECK(std::filesystem::file_size(sliced.gcode_path) > 0);
+}
+
+TEST_CASE("Native facet painting persists support paint and preview metadata", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelPaintJob::available());
+    REQUIRE(orca::web::ModelPreviewJob::available());
+    TemporaryDirectory temporary;
+    store_cube(temporary.path / "paint.stl", 20.0);
+    const orca::web::ModelFile input =
+        model_file(12, "paint.stl", temporary.path / "paint.stl");
+
+    Slic3r::Model native = load_native_model(input.stored_path);
+    REQUIRE(native.objects.size() == 1);
+    REQUIRE(native.objects.front()->volumes.size() == 1);
+    REQUIRE(native.objects.front()->instances.size() == 1);
+    Slic3r::ModelVolume* volume = native.objects.front()->volumes.front();
+    REQUIRE(volume->mesh().its.indices.size() >= 2);
+    const auto& triangle = volume->mesh().its.indices.front();
+    const Slic3r::Vec3d local_hit =
+        (volume->mesh().its.vertices[triangle[0]].cast<double>() +
+         volume->mesh().its.vertices[triangle[1]].cast<double>() +
+         volume->mesh().its.vertices[triangle[2]].cast<double>()) /
+        3.0;
+    const Slic3r::Transform3d world_matrix =
+        native.objects.front()->instances.front()->get_matrix() * volume->get_matrix();
+    const Slic3r::Vec3d world_hit = world_matrix * local_hit;
+
+    orca::web::ModelPaintRequest request;
+    request.model_id = input.id;
+    request.object_index = 0;
+    request.instance_index = 0;
+    request.part_index = 0;
+    request.triangle_index = 0;
+    request.hit_position = {world_hit.x(), world_hit.y(), world_hit.z()};
+    request.kind = orca::web::ModelPaintKind::support;
+    request.paint_state = 1;
+    request.fill_angle_degrees = 30.0f;
+
+    orca::web::ModelPaintJob paint_job;
+    const auto painted = run_job<orca::web::ModelPaintResult>([&](auto complete) {
+        return paint_job.start(input, request, temporary.path, "native-paint", std::move(complete));
+    });
+    INFO(painted.error);
+    REQUIRE(painted.success);
+    REQUIRE(painted.modified);
+    REQUIRE(painted.bytes > 0);
+    REQUIRE(std::filesystem::file_size(painted.path) > 0);
+
+    Slic3r::Model painted_native = load_native_model(painted.path);
+    REQUIRE(painted_native.objects.size() == 1);
+    REQUIRE(painted_native.objects.front()->volumes.size() == 1);
+    Slic3r::ModelVolume* painted_volume = painted_native.objects.front()->volumes.front();
+    CHECK_FALSE(painted_volume->supported_facets.empty());
+    CHECK(painted_volume->supported_facets.has_facets(*painted_volume,
+                                                      Slic3r::EnforcerBlockerType::ENFORCER));
+    CHECK_FALSE(painted_volume->supported_facets
+                    .get_facets(*painted_volume, Slic3r::EnforcerBlockerType::ENFORCER)
+                    .indices.empty());
+
+    const orca::web::ModelFile painted_input =
+        model_file(13, painted.client_name.c_str(), painted.path);
+    orca::web::ModelPreviewJob preview_job;
+    const auto preview = run_job<orca::web::ModelPreviewResult>([&](auto complete) {
+        return preview_job.start({painted_input}, std::move(complete));
+    });
+    INFO(preview.error);
+    REQUIRE(preview.success);
+    CHECK_FALSE(preview.data.triangle_sources.empty());
+    REQUIRE_FALSE(preview.data.paint_ranges.empty());
+    CHECK(std::any_of(preview.data.paint_ranges.begin(), preview.data.paint_ranges.end(),
+                      [](const orca::web::ModelPreviewPaintRange& range) {
+                          return range.kind == orca::web::ModelPaintKind::support &&
+                                 range.paint_state == 1 && range.vertex_count > 0;
+                      }));
+
+    const auto painted_triangle = painted_volume->mesh().its.indices.front();
+    const Slic3r::Vec3d painted_local_hit =
+        (painted_volume->mesh().its.vertices[painted_triangle[0]].cast<double>() +
+         painted_volume->mesh().its.vertices[painted_triangle[1]].cast<double>() +
+         painted_volume->mesh().its.vertices[painted_triangle[2]].cast<double>()) /
+        3.0;
+    const Slic3r::Transform3d painted_world =
+        painted_native.objects.front()->instances.front()->get_matrix() * painted_volume->get_matrix();
+    const Slic3r::Vec3d painted_world_hit = painted_world * painted_local_hit;
+    request.model_id = painted_input.id;
+    request.hit_position = {painted_world_hit.x(), painted_world_hit.y(), painted_world_hit.z()};
+    orca::web::ModelPaintJob repeat_job;
+    const auto repeated = run_job<orca::web::ModelPaintResult>([&](auto complete) {
+        return repeat_job.start(painted_input, request, temporary.path, "native-paint-repeat",
+                                std::move(complete));
+    });
+    INFO(repeated.error);
+    REQUIRE(repeated.success);
+    CHECK_FALSE(repeated.modified);
+
+    const auto fuzzy_triangle = painted_volume->mesh().its.indices[2];
+    const Slic3r::Vec3d fuzzy_local_hit =
+        (painted_volume->mesh().its.vertices[fuzzy_triangle[0]].cast<double>() +
+         painted_volume->mesh().its.vertices[fuzzy_triangle[1]].cast<double>() +
+         painted_volume->mesh().its.vertices[fuzzy_triangle[2]].cast<double>()) /
+        3.0;
+    const Slic3r::Vec3d fuzzy_world_hit = painted_world * fuzzy_local_hit;
+    request.model_id = painted_input.id;
+    request.triangle_index = 2;
+    request.hit_position = {fuzzy_world_hit.x(), fuzzy_world_hit.y(), fuzzy_world_hit.z()};
+    request.kind = orca::web::ModelPaintKind::fuzzy_skin;
+    request.paint_state = 1;
+    orca::web::ModelPaintJob fuzzy_job;
+    const auto fuzzy = run_job<orca::web::ModelPaintResult>([&](auto complete) {
+        return fuzzy_job.start(painted_input, request, temporary.path, "native-paint-fuzzy",
+                               std::move(complete));
+    });
+    INFO(fuzzy.error);
+    REQUIRE(fuzzy.success);
+    REQUIRE(fuzzy.modified);
+    Slic3r::Model fuzzy_native = load_native_model(fuzzy.path);
+    REQUIRE(fuzzy_native.objects.front()->volumes.size() == 1);
+    Slic3r::ModelVolume* fuzzy_volume = fuzzy_native.objects.front()->volumes.front();
+    CHECK(fuzzy_volume->fuzzy_skin_facets.has_facets(*fuzzy_volume,
+                                                     Slic3r::EnforcerBlockerType::FUZZY_SKIN));
+    CHECK_FALSE(fuzzy_volume->supported_facets.empty());
 }
 
 TEST_CASE("Native simplification reduces a real mesh", "[WebGuiNativeModels]")

@@ -2166,6 +2166,8 @@ TEST_CASE("Model picking casts a camera ray through preview triangles", "[WebGUI
     orca::web::ModelPreviewData data;
     append_pick_square(data, 0.0f);
     data.model_ranges.push_back({41, 0, 6});
+    data.triangle_sources.push_back({41, 2, 3, 1, 7});
+    data.triangle_sources.push_back({41, 2, 3, 1, 8});
 
     const PickMatrix projection = pick_perspective(60.0, 1.0, 0.1, 100.0);
     const PickMatrix top = pick_look_at({0.0, 0.0, 5.0}, {0.0, 0.0, 0.0}, {0.0, 1.0, 0.0});
@@ -2175,6 +2177,10 @@ TEST_CASE("Model picking casts a camera ray through preview triangles", "[WebGUI
     CHECK(front_hit->distance > 0.0);
     CHECK_THAT(front_hit->position[2], Catch::Matchers::WithinAbs(0.0, 1e-6));
     CHECK_THAT(front_hit->normal[2], Catch::Matchers::WithinAbs(1.0, 1e-6));
+    CHECK(front_hit->object_index == 2);
+    CHECK(front_hit->part_index == 3);
+    CHECK(front_hit->instance_index == 1);
+    CHECK((front_hit->triangle_index == 7 || front_hit->triangle_index == 8));
     CHECK_FALSE(orca::web::pick_model(data, top, projection, 101.0, 101.0, 0.0, 0.0).has_value());
 
     const PickMatrix side = pick_look_at({5.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 1.0, 0.0});

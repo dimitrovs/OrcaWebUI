@@ -30,6 +30,30 @@ void add_vertex(std::vector<float>& vertices, const Slic3r::Vec3f& point, const 
     vertices.insert(vertices.end(), {point.x(), point.y(), point.z(), normal.x(), normal.y(), normal.z()});
 }
 
+std::size_t append_mesh_triangles(std::vector<float>& vertices, const Slic3r::TriangleMesh& mesh,
+                                  Slic3r::Vec3f& minimum, Slic3r::Vec3f& maximum)
+{
+    std::size_t count = 0;
+    for (const auto& triangle : mesh.its.indices) {
+        const Slic3r::Vec3f& p0 = mesh.its.vertices[triangle[0]];
+        const Slic3r::Vec3f& p1 = mesh.its.vertices[triangle[1]];
+        const Slic3r::Vec3f& p2 = mesh.its.vertices[triangle[2]];
+        Slic3r::Vec3f normal = (p1 - p0).cross(p2 - p0);
+        const float length = normal.norm();
+        if (length > 1.0e-8f)
+            normal /= length;
+        else
+            normal.setZero();
+        add_vertex(vertices, p0, normal);
+        add_vertex(vertices, p1, normal);
+        add_vertex(vertices, p2, normal);
+        minimum = minimum.cwiseMin(p0).cwiseMin(p1).cwiseMin(p2);
+        maximum = maximum.cwiseMax(p0).cwiseMax(p1).cwiseMax(p2);
+        ++count;
+    }
+    return count;
+}
+
 ModelPreviewResult preview_failure(std::string message)
 {
     ModelPreviewResult result;
@@ -301,7 +325,11 @@ ModelPreviewResult read_model_preview(const std::vector<ModelFile>& inputs,
             }
 
             const std::size_t first_vertex = result.data.vertices.size() / 6;
-            result.data.model_ranges.push_back({input.id, first_vertex, 0});
+            result.data.model_ranges.push_back({});
+            ModelPreviewRange& model_range = result.data.model_ranges.back();
+            model_range.model_id = input.id;
+            model_range.first_vertex = first_vertex;
+            model_range.first_triangle = result.data.triangle_sources.size();
             result.data.triangles += input_triangles;
             Slic3r::Vec3f input_minimum = Slic3r::Vec3f::Constant(std::numeric_limits<float>::max());
             Slic3r::Vec3f input_maximum = Slic3r::Vec3f::Constant(std::numeric_limits<float>::lowest());
@@ -313,49 +341,110 @@ ModelPreviewResult read_model_preview(const std::vector<ModelFile>& inputs,
                 const ModelObjectState& state = result.structures.back().objects[object_index];
                 if (!state.visible)
                     continue;
-                Slic3r::TriangleMesh raw_mesh;
-                for (std::size_t part_index = 0; part_index < object->volumes.size(); ++part_index) {
-                    const Slic3r::ModelVolume* volume = object->volumes[part_index];
-                    if (volume == nullptr || !volume->is_model_part() || part_index >= state.parts.size() ||
-                        !state.parts[part_index].visible)
-                        continue;
-                    Slic3r::TriangleMesh part_mesh(volume->mesh());
-                    part_mesh.transform(volume->get_matrix());
-                    raw_mesh.merge(part_mesh);
-                }
-                if (raw_mesh.empty())
-                    continue;
-
                 for (std::size_t instance_index = 0; instance_index < object->instances.size(); ++instance_index) {
                     const Slic3r::ModelInstance* instance = object->instances[instance_index];
                     if (instance == nullptr)
                         continue;
                     if (instance_index < state.instances.size() && !state.instances[instance_index].visible)
                         continue;
-                    Slic3r::TriangleMesh mesh = raw_mesh;
-                    instance->transform_mesh(&mesh);
-                    for (const auto& triangle : mesh.its.indices) {
-                        const Slic3r::Vec3f& p0 = mesh.its.vertices[triangle[0]];
-                        const Slic3r::Vec3f& p1 = mesh.its.vertices[triangle[1]];
-                        const Slic3r::Vec3f& p2 = mesh.its.vertices[triangle[2]];
-                        Slic3r::Vec3f normal = (p1 - p0).cross(p2 - p0);
-                        const float length = normal.norm();
-                        if (length > 1.0e-8f)
-                            normal /= length;
-                        else
-                            normal.setZero();
-
-                        add_vertex(result.data.vertices, p0, normal);
-                        add_vertex(result.data.vertices, p1, normal);
-                        add_vertex(result.data.vertices, p2, normal);
-                        minimum = minimum.cwiseMin(p0).cwiseMin(p1).cwiseMin(p2);
-                        maximum = maximum.cwiseMax(p0).cwiseMax(p1).cwiseMax(p2);
-                        input_minimum = input_minimum.cwiseMin(p0).cwiseMin(p1).cwiseMin(p2);
-                        input_maximum = input_maximum.cwiseMax(p0).cwiseMax(p1).cwiseMax(p2);
+                    for (std::size_t part_index = 0; part_index < object->volumes.size(); ++part_index) {
+                        const Slic3r::ModelVolume* volume = object->volumes[part_index];
+                        if (volume == nullptr || !volume->is_model_part() || part_index >= state.parts.size() ||
+                            !state.parts[part_index].visible)
+                            continue;
+                        Slic3r::TriangleMesh mesh(volume->mesh());
+                        mesh.transform(volume->get_matrix());
+                        instance->transform_mesh(&mesh);
+                        const std::size_t triangle_count =
+                            append_mesh_triangles(result.data.vertices, mesh, input_minimum, input_maximum);
+                        minimum = minimum.cwiseMin(input_minimum);
+                        maximum = maximum.cwiseMax(input_maximum);
+                        for (std::size_t triangle_index = 0; triangle_index < triangle_count; ++triangle_index) {
+                            result.data.triangle_sources.push_back(
+                                {input.id, object_index, part_index, instance_index, triangle_index});
+                        }
                     }
                 }
             }
-            result.data.model_ranges.back().vertex_count = result.data.vertices.size() / 6 - first_vertex;
+            model_range.vertex_count = result.data.vertices.size() / 6 - first_vertex;
+
+            std::size_t overlay_triangles = 0;
+            const auto append_paint_facets = [&](const Slic3r::FacetsAnnotation& annotation,
+                                                 Slic3r::EnforcerBlockerType facet_state,
+                                                 ModelPaintKind kind, std::uint8_t paint_state,
+                                                 std::uint8_t filament_slot, const Slic3r::ModelVolume& volume,
+                                                 const Slic3r::ModelInstance& instance) {
+                if (annotation.empty())
+                    return;
+                indexed_triangle_set facets = annotation.get_facets(volume, facet_state);
+                if (facets.indices.empty() || overlay_triangles + facets.indices.size() > 150000)
+                    return;
+                Slic3r::TriangleMesh mesh(std::move(facets));
+                mesh.transform(volume.get_matrix());
+                instance.transform_mesh(&mesh);
+                const std::size_t first_overlay = result.data.vertices.size() / 6;
+                Slic3r::Vec3f overlay_min = Slic3r::Vec3f::Constant(std::numeric_limits<float>::max());
+                Slic3r::Vec3f overlay_max = Slic3r::Vec3f::Constant(std::numeric_limits<float>::lowest());
+                overlay_triangles +=
+                    append_mesh_triangles(result.data.vertices, mesh, overlay_min, overlay_max);
+                result.data.paint_ranges.push_back({first_overlay,
+                                                    result.data.vertices.size() / 6 - first_overlay,
+                                                    kind, paint_state, filament_slot, input.id});
+            };
+
+            for (std::size_t object_index = 0; object_index < imported.objects.size(); ++object_index) {
+                const Slic3r::ModelObject* object = imported.objects[object_index];
+                if (object == nullptr || object_index >= result.structures.back().objects.size())
+                    continue;
+                const ModelObjectState& state = result.structures.back().objects[object_index];
+                if (!state.visible)
+                    continue;
+                for (std::size_t instance_index = 0; instance_index < object->instances.size(); ++instance_index) {
+                    const Slic3r::ModelInstance* instance = object->instances[instance_index];
+                    if (instance == nullptr ||
+                        (instance_index < state.instances.size() && !state.instances[instance_index].visible))
+                        continue;
+                    for (std::size_t part_index = 0; part_index < object->volumes.size(); ++part_index) {
+                        const Slic3r::ModelVolume* volume = object->volumes[part_index];
+                        if (volume == nullptr || !volume->is_model_part() || part_index >= state.parts.size() ||
+                            !state.parts[part_index].visible)
+                            continue;
+                        append_paint_facets(volume->supported_facets, Slic3r::EnforcerBlockerType::ENFORCER,
+                                            ModelPaintKind::support, 1, 0, *volume, *instance);
+                        append_paint_facets(volume->supported_facets, Slic3r::EnforcerBlockerType::BLOCKER,
+                                            ModelPaintKind::support, 2, 0, *volume, *instance);
+                        append_paint_facets(volume->seam_facets, Slic3r::EnforcerBlockerType::ENFORCER,
+                                            ModelPaintKind::seam, 1, 0, *volume, *instance);
+                        append_paint_facets(volume->seam_facets, Slic3r::EnforcerBlockerType::BLOCKER,
+                                            ModelPaintKind::seam, 2, 0, *volume, *instance);
+                        append_paint_facets(volume->fuzzy_skin_facets, Slic3r::EnforcerBlockerType::FUZZY_SKIN,
+                                            ModelPaintKind::fuzzy_skin, 1, 0, *volume, *instance);
+                        if (!volume->mmu_segmentation_facets.empty()) {
+                            std::vector<indexed_triangle_set> per_type;
+                            volume->mmu_segmentation_facets.get_facets(*volume, per_type);
+                            for (std::size_t state_index = 1; state_index < per_type.size(); ++state_index) {
+                                if (per_type[state_index].indices.empty() || state_index > 32 ||
+                                    overlay_triangles + per_type[state_index].indices.size() > 150000)
+                                    continue;
+                                Slic3r::TriangleMesh mesh(std::move(per_type[state_index]));
+                                mesh.transform(volume->get_matrix());
+                                instance->transform_mesh(&mesh);
+                                const std::size_t first_overlay = result.data.vertices.size() / 6;
+                                Slic3r::Vec3f overlay_min =
+                                    Slic3r::Vec3f::Constant(std::numeric_limits<float>::max());
+                                Slic3r::Vec3f overlay_max =
+                                    Slic3r::Vec3f::Constant(std::numeric_limits<float>::lowest());
+                                overlay_triangles += append_mesh_triangles(result.data.vertices, mesh,
+                                                                           overlay_min, overlay_max);
+                                result.data.paint_ranges.push_back(
+                                    {first_overlay, result.data.vertices.size() / 6 - first_overlay,
+                                     ModelPaintKind::filament, static_cast<std::uint8_t>(state_index),
+                                     static_cast<std::uint8_t>(state_index), input.id});
+                            }
+                        }
+                    }
+                }
+            }
 
             for (std::size_t object_index = 0; object_index < imported.objects.size(); ++object_index) {
                 const Slic3r::ModelObject* object = imported.objects[object_index];

@@ -95,6 +95,9 @@ set(_webgui_engine_sources
     engine/ModelArrangeJob.cpp
     engine/ModelArrangeJob.hpp
     engine/ModelArrangeInternal.hpp
+    engine/ModelPaintJob.cpp
+    engine/ModelPaintJob.hpp
+    engine/ModelPaintInternal.hpp
     engine/ModelReplaceJob.cpp
     engine/ModelReplaceJob.hpp
     engine/ModelReplaceInternal.hpp
@@ -122,6 +125,7 @@ if (TARGET libslic3r)
         engine/ModelSplitEngine.cpp
         engine/ModelRepairEngine.cpp
         engine/ModelArrangeEngine.cpp
+        engine/ModelPaintEngine.cpp
         engine/ModelReplaceEngine.cpp
     )
 else ()
@@ -141,6 +145,7 @@ else ()
         engine/ModelSplitUnavailable.cpp
         engine/ModelRepairUnavailable.cpp
         engine/ModelArrangeUnavailable.cpp
+        engine/ModelPaintUnavailable.cpp
         engine/ModelReplaceUnavailable.cpp
     )
 endif ()

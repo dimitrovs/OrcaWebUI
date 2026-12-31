@@ -6,6 +6,7 @@
 #include "engine/ProjectFileViewState.hpp"
 #include "engine/GCodeImportJob.hpp"
 #include "engine/ModelArrangeJob.hpp"
+#include "engine/ModelPaintJob.hpp"
 #include "engine/ModelReplaceJob.hpp"
 #include "model/SliceBatchPlan.hpp"
 #include "model/SessionBackup.hpp"
@@ -137,6 +138,7 @@ private:
     ModelSplitJob     m_model_split_job;
     ModelRepairJob    m_model_repair_job;
     ModelArrangeJob   m_model_arrange_job;
+    ModelPaintJob     m_model_paint_job;
     ModelReplaceJob   m_model_replace_job;
     Wt::JSignal<std::string, bool> m_shortcut_signal;
     Workspace         m_workspace{Workspace::prepare};
