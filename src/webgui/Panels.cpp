@@ -9060,9 +9060,9 @@ void PreviewPanel::show_imported_gcode_result(const SliceResult& result)
         m_imported_gcode_status->setText(result.error.empty() ? "The G-code file could not be opened." : result.error);
         return;
     }
-    m_imported_gcode_status->setText("Opened " +
-                                     (result.display_name.empty() ? result.gcode_path.filename().string()
-                                                                 : result.display_name) +
+    const std::string imported_name = result.display_name.empty() ? result.gcode_path.filename().string()
+                                                                  : result.display_name;
+    m_imported_gcode_status->setText((result.calibration ? "Calibration G-code ready: " : "Opened ") + imported_name +
                                      ". The toolpaths are ready to inspect.");
     render_result_card(result, m_imported_gcode_result, m_imported_download, m_imported_toolpath_viewport,
                        m_imported_camera_view_buttons, m_imported_camera_view);
@@ -9103,7 +9103,11 @@ void PreviewPanel::render_result_card(const SliceResult& result, Wt::WContainerW
                                       ModelCameraView& camera_view)
 {
     auto* summary = add_container(*target, "panel-card compact-card slice-summary");
-    add_text(*summary, result.statistics.imported_gcode ? "Opened G-code" : "Print estimate", "eyebrow");
+    add_text(*summary,
+             result.calibration ? "Calibration"
+             : result.statistics.imported_gcode ? "Opened G-code"
+                                                 : "Print estimate",
+             "eyebrow");
     auto* metrics = add_container(*summary, "slice-metrics");
     auto add_metric = [&](const char* label, const std::string& value) {
         auto* metric = add_container(*metrics, "slice-metric");
@@ -9253,6 +9257,363 @@ void PreviewPanel::render_result_card(const SliceResult& result, Wt::WContainerW
         if (result.toolpaths->truncated)
             add_text(*toolpath_card, "The toolpath preview is capped to keep the browser responsive.", "muted-copy");
     }
+}
+
+CalibrationPanel::CalibrationPanel(ProjectSettings& settings, const SliceViewState& state,
+                                   std::function<bool(CalibrationRequest)> start,
+                                   std::function<void()> cancel,
+                                   std::function<void()> open_preview,
+                                   std::function<void()> open_device)
+    : m_settings(settings),
+      m_start(std::move(start)),
+      m_cancel(std::move(cancel)),
+      m_open_preview(std::move(open_preview)),
+      m_open_device(std::move(open_device))
+{
+    addStyleClass("workspace workspace-calibration");
+    auto* heading = add_container(*this, "workspace-heading");
+    add_text(*heading, "Calibration", "workspace-title");
+    add_text(*heading, "Generate native OrcaSlicer calibration tests from the selected project profiles.",
+             "workspace-subtitle");
+
+    auto* grid = add_container(*this, "calibration-grid");
+    auto* form = add_container(*grid, "panel-card calibration-form");
+    add_text(*form, "Calibration test", "card-title");
+
+    const ProfileSelection profiles = m_settings.snapshot();
+    add_text(*form, profiles.printer.empty() ? "No printer profile selected"
+                                             : profiles.printer + " / " + profiles.process,
+             "muted-copy calibration-profile-summary");
+
+    add_text(*form, "Test", "override-label");
+    m_mode = form->addNew<Wt::WComboBox>();
+    m_mode->addStyleClass("profile-combo calibration-mode");
+    m_mode->addItem("Temperature tower");
+    m_mode->addItem("Maximum volumetric speed");
+    m_mode->addItem("Pressure advance (line)");
+    m_mode->addItem("Retraction tower");
+
+    add_text(*form, "Filament", "override-label");
+    m_filament = form->addNew<Wt::WComboBox>();
+    m_filament->addStyleClass("profile-combo calibration-filament");
+    const std::vector<std::string> filaments = selected_filaments(profiles);
+    if (filaments.empty())
+        m_filament->addItem("No project filament selected");
+    else
+        for (const std::string& filament : filaments)
+            m_filament->addItem(filament);
+    m_filament->setCurrentIndex(0);
+
+    m_description = add_text(*form, "", "muted-copy calibration-description");
+    auto* fields = add_container(*form, "calibration-fields");
+    auto add_field = [&](const char* initial_label, Wt::WText*& label, Wt::WLineEdit*& input) {
+        auto* field = add_container(*fields, "calibration-field");
+        label = add_text(*field, initial_label, "override-label");
+        input = field->addNew<Wt::WLineEdit>();
+        input->addStyleClass("override-input calibration-input");
+    };
+    add_field("Start", m_start_label, m_start_value);
+    add_field("End", m_end_label, m_end_value);
+    add_field("Step", m_step_label, m_step_value);
+
+    m_resize = form->addNew<Wt::WCheckBox>("Scale to the selected nozzle diameter");
+    m_resize->addStyleClass("travel-toggle calibration-resize");
+    m_resize->setChecked(true);
+
+    auto* actions = add_container(*form, "device-actions calibration-actions");
+    m_generate = actions->addNew<Wt::WPushButton>("Generate calibration");
+    m_generate->addStyleClass("button button-primary calibration-generate");
+    m_generate->setEnabled(!filaments.empty() && CalibrationJob::available());
+    m_generate->clicked().connect([this]() { generate(); });
+    m_cancel_button = actions->addNew<Wt::WPushButton>("Cancel");
+    m_cancel_button->addStyleClass("button button-secondary calibration-cancel");
+    m_cancel_button->setHidden(true);
+    m_cancel_button->clicked().connect([this]() {
+        if (m_cancel)
+            m_cancel();
+        m_cancel_button->disable();
+        if (m_status)
+            m_status->setText("Canceling the calibration test.");
+    });
+
+    m_progress = form->addNew<Wt::WProgressBar>();
+    m_progress->addStyleClass("slice-progress calibration-progress");
+    m_progress->setRange(0, 100);
+    m_progress->setValue(0);
+    m_progress->setHidden(true);
+    m_status = add_text(*form,
+                        CalibrationJob::available()
+                            ? "Choose a test and generate its G-code on the server."
+                            : "This web build does not include the native calibration engine.",
+                        "slice-status calibration-status");
+
+    m_result_host = add_container(*this, "calibration-result-host");
+    m_mode->changed().connect([this]() { refresh_mode_controls(); });
+    refresh_mode_controls();
+    if (state.running)
+        show_progress(state.progress);
+    else if (state.result)
+        show_result(*state.result);
+}
+
+CalibrationKind CalibrationPanel::selected_mode() const
+{
+    switch (m_mode == nullptr ? 0 : m_mode->currentIndex()) {
+    case 1: return CalibrationKind::max_volumetric_speed;
+    case 2: return CalibrationKind::pressure_advance_line;
+    case 3: return CalibrationKind::retraction_tower;
+    default: return CalibrationKind::temperature_tower;
+    }
+}
+
+void CalibrationPanel::refresh_mode_controls()
+{
+    const CalibrationKind mode = selected_mode();
+    CalibrationParameters defaults;
+    calibration_default_params(mode, defaults);
+    double start = defaults.start;
+    double end = defaults.end;
+    double step = defaults.step;
+    switch (mode) {
+    case CalibrationKind::temperature_tower:
+        m_start_label->setText("Start temperature (C)");
+        m_end_label->setText("End temperature (C)");
+        m_step_label->setText("Band step (C)");
+        step = 5.0;
+        m_step_value->disable();
+        m_resize->setHidden(false);
+        m_description->setText(
+            "Slices OrcaSlicer's bundled temperature tower from the start temperature down to the end temperature in 5 C bands.");
+        break;
+    case CalibrationKind::max_volumetric_speed:
+        m_start_label->setText("Start flow (mm3/s)");
+        m_end_label->setText("End flow (mm3/s)");
+        m_step_label->setText("Flow step (mm3/s)");
+        m_step_value->enable();
+        m_resize->setHidden(true);
+        m_description->setText(
+            "Slices the native spiral speed tower. Flow values are converted to the matching outer-wall speeds for the selected nozzle and filament.");
+        break;
+    case CalibrationKind::pressure_advance_line:
+        m_start_label->setText("Start pressure advance");
+        m_end_label->setText("End pressure advance");
+        m_step_label->setText("Pressure advance step");
+        m_step_value->enable();
+        m_resize->setHidden(true);
+        m_description->setText(
+            "Generates OrcaSlicer's numbered pressure-advance lines with speeds capped by the selected filament's volumetric limit.");
+        break;
+    case CalibrationKind::retraction_tower:
+        m_start_label->setText("Start retraction length (mm)");
+        m_end_label->setText("End retraction length (mm)");
+        m_step_label->setText("Retraction step (mm)");
+        m_step_value->enable();
+        m_resize->setHidden(true);
+        m_description->setText(
+            "Slices the native retraction tower and applies the retraction length for each height band through libslic3r's calibration G-code path.");
+        break;
+    default: break;
+    }
+    m_start_value->setText(format_number(start));
+    m_end_value->setText(format_number(end));
+    m_step_value->setText(format_number(step));
+}
+
+void CalibrationPanel::generate()
+{
+    if (!m_start || !m_generate || !m_generate->isEnabled())
+        return;
+    const CalibrationKind mode = selected_mode();
+    double start = 0.0;
+    double end = 0.0;
+    double step = 0.0;
+    double minimum = 0.0;
+    double maximum = 1000.0;
+    double minimum_step = 0.0001;
+    switch (mode) {
+    case CalibrationKind::temperature_tower:
+        minimum = 155.0;
+        maximum = 500.0;
+        step = 5.0;
+        if (parse_decimal_in_range(m_start_value->text().toUTF8(), minimum, maximum, start) &&
+            parse_decimal_in_range(m_end_value->text().toUTF8(), minimum, maximum, end)) {
+            start = calibration_round_temperature(start);
+            end = calibration_round_temperature(end);
+        } else {
+            m_status->setText("Temperatures must be numbers from 155 to 500 C.");
+            return;
+        }
+        break;
+    case CalibrationKind::max_volumetric_speed:
+        if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.001, 1000.0, start) ||
+            !parse_decimal_in_range(m_end_value->text().toUTF8(), 0.001, 1000.0, end) ||
+            !parse_decimal_in_range(m_step_value->text().toUTF8(), minimum_step, 1000.0, step)) {
+            m_status->setText("Use positive volumetric-speed values within 0.001 to 1000 mm3/s.");
+            return;
+        }
+        break;
+    case CalibrationKind::pressure_advance_line:
+        if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.0, 10.0, start) ||
+            !parse_decimal_in_range(m_end_value->text().toUTF8(), 0.0, 10.0, end) ||
+            !parse_decimal_in_range(m_step_value->text().toUTF8(), minimum_step, 10.0, step)) {
+            m_status->setText("Use pressure-advance values from 0 to 10 with a positive step.");
+            return;
+        }
+        break;
+    case CalibrationKind::retraction_tower:
+        if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.0, 100.0, start) ||
+            !parse_decimal_in_range(m_end_value->text().toUTF8(), 0.0, 100.0, end) ||
+            !parse_decimal_in_range(m_step_value->text().toUTF8(), minimum_step, 100.0, step)) {
+            m_status->setText("Use retraction lengths from 0 to 100 mm with a positive step.");
+            return;
+        }
+        break;
+    default: return;
+    }
+
+    const ProfileSelection profiles = m_settings.snapshot();
+    const std::vector<std::string> filaments = selected_filaments(profiles);
+    const int filament_index = m_filament ? m_filament->currentIndex() : -1;
+    if (filament_index < 0 || static_cast<std::size_t>(filament_index) >= filaments.size()) {
+        m_status->setText("Select a project filament before generating the calibration test.");
+        return;
+    }
+    const std::vector<std::uint32_t> extruder_map = normalized_filament_map(profiles);
+    if (static_cast<std::size_t>(filament_index) >= extruder_map.size() || extruder_map[filament_index] == 0) {
+        m_status->setText("The selected filament is not mapped to a printer extruder.");
+        return;
+    }
+
+    CalibrationRequest request;
+    calibration_default_params(mode, request.params);
+    request.params.start = start;
+    request.params.end = end;
+    request.params.step = step;
+    request.params.filament_id = filament_index;
+    request.params.extruder_id = static_cast<int>(extruder_map[filament_index]) - 1;
+    request.params.nozzle_based_resize = m_resize && m_resize->isChecked();
+    request.profiles = profiles;
+    switch (mode) {
+    case CalibrationKind::temperature_tower: request.display_name = "temperature-tower.gcode"; break;
+    case CalibrationKind::max_volumetric_speed: request.display_name = "max-volumetric-speed.gcode"; break;
+    case CalibrationKind::pressure_advance_line: request.display_name = "pressure-advance-lines.gcode"; break;
+    case CalibrationKind::retraction_tower: request.display_name = "retraction-tower.gcode"; break;
+    default: break;
+    }
+
+    m_generate->disable();
+    m_status->setText("Starting the calibration test.");
+    if (!m_start(std::move(request))) {
+        show_start_failure("Another calibration test is already running, or the calibration engine is unavailable.");
+        return;
+    }
+    m_progress->setHidden(false);
+    m_progress->setValue(0);
+    m_cancel_button->setHidden(false);
+    m_cancel_button->enable();
+}
+
+void CalibrationPanel::show_progress(const SliceProgress& progress)
+{
+    if (m_progress) {
+        m_progress->setHidden(false);
+        m_progress->setValue(std::clamp(progress.percent, 0, 100));
+    }
+    if (m_generate)
+        m_generate->disable();
+    if (m_cancel_button) {
+        m_cancel_button->setHidden(false);
+        m_cancel_button->enable();
+    }
+    if (m_status) {
+        m_status->setText(progress.message.empty() ? "Generating the calibration test." : progress.message);
+    }
+}
+
+void CalibrationPanel::show_result(const SliceResult& result)
+{
+    if (m_progress)
+        m_progress->setHidden(true);
+    if (m_cancel_button) {
+        m_cancel_button->disable();
+        m_cancel_button->setHidden(true);
+    }
+    if (m_generate) {
+        const std::vector<std::string> filaments = selected_filaments(m_settings.snapshot());
+        m_generate->setEnabled(!filaments.empty() && CalibrationJob::available());
+    }
+    if (m_result_host)
+        m_result_host->clear();
+    m_download.reset();
+
+    if (result.canceled) {
+        if (m_status)
+            m_status->setText("Calibration generation canceled.");
+        return;
+    }
+    if (!result.success) {
+        if (m_status)
+            m_status->setText(result.error.empty() ? "The calibration test could not be generated." : result.error);
+        return;
+    }
+    if (m_status)
+        m_status->setText(result.display_name.empty() ? "Calibration G-code ready."
+                                                      : result.display_name + " is ready.");
+    if (!m_result_host)
+        return;
+
+    auto* card = add_container(*m_result_host, "panel-card calibration-result-card");
+    add_text(*card, "Calibration result", "card-title");
+    add_text(*card,
+             result.display_name.empty() ? result.gcode_path.filename().string() : result.display_name,
+             "muted-copy calibration-result-name");
+    auto* metrics = add_container(*card, "slice-metrics calibration-metrics");
+    auto add_metric = [&](const char* label, const std::string& value) {
+        auto* metric = add_container(*metrics, "slice-metric");
+        add_text(*metric, label, "slice-metric-label");
+        add_text(*metric, value, "slice-metric-value");
+    };
+    add_metric("G-code", format_file_size(result.statistics.gcode_bytes));
+    add_metric("Estimated time", result.statistics.estimated_print_time.empty()
+                                     ? "Calculated in G-code"
+                                     : result.statistics.estimated_print_time);
+    add_metric("Filament", format_filament_length(result.statistics.used_filament_mm) + " / " +
+                               format_number(result.statistics.filament_weight_g) + " g");
+    if (result.toolpaths)
+        add_metric("Layers", std::to_string(result.toolpaths->max_layer + 1));
+
+    m_download = std::make_shared<Wt::WFileResource>("text/x-gcode", result.gcode_path.string());
+    m_download->suggestFileName(result.display_name.empty() ? result.gcode_path.filename().string()
+                                                            : result.display_name);
+    auto* actions = add_container(*card, "project-model-actions calibration-result-actions");
+    auto* download = actions->addNew<Wt::WAnchor>(Wt::WLink(m_download), "Download G-code");
+    download->addStyleClass("button button-primary project-model-action");
+    auto* preview = actions->addNew<Wt::WPushButton>("Open Preview");
+    preview->addStyleClass("button button-secondary project-model-action");
+    preview->clicked().connect([this]() {
+        if (m_open_preview)
+            m_open_preview();
+    });
+    auto* device = actions->addNew<Wt::WPushButton>("Open Device");
+    device->addStyleClass("button button-secondary project-model-action");
+    device->clicked().connect([this]() {
+        if (m_open_device)
+            m_open_device();
+    });
+}
+
+void CalibrationPanel::show_start_failure(const char* message)
+{
+    if (m_progress)
+        m_progress->setHidden(true);
+    if (m_cancel_button)
+        m_cancel_button->setHidden(true);
+    if (m_generate) {
+        const std::vector<std::string> filaments = selected_filaments(m_settings.snapshot());
+        m_generate->setEnabled(!filaments.empty() && CalibrationJob::available());
+    }
+    if (m_status)
+        m_status->setText(message == nullptr ? "The calibration test could not start." : message);
 }
 
 namespace {

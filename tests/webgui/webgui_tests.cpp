@@ -37,6 +37,7 @@
 #include "engine/ModelRepairJob.hpp"
 #include "engine/ModelArrangeJob.hpp"
 #include "engine/ModelReplaceJob.hpp"
+#include "engine/CalibrationJob.hpp"
 #ifdef ORCA_WEBGUI_HAS_LIBSLIC3R
 #include "engine/ToolpathPreview.hpp"
 #include <libslic3r/GCode/GCodeProcessor.hpp>
@@ -55,6 +56,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <string>
@@ -514,6 +516,79 @@ TEST_CASE("The profile catalog resolves a complete compatible selection", "[WebG
     stale.filament = "Missing filament";
     CHECK_FALSE(orca::web::profile_selection_valid(catalog, stale));
 }
+
+#ifdef ORCA_WEBGUI_HAS_LIBSLIC3R
+TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]")
+{
+    if (!orca::web::SliceJob::slicing_available())
+        return;
+    const auto& catalog = orca::web::load_profile_catalog();
+    REQUIRE(catalog.available());
+    const orca::web::ProfileSelection profiles = orca::web::default_profile_selection(catalog);
+    TemporaryDirectory temporary;
+
+    const auto generate = [&](orca::web::CalibrationKind kind, const char* name) {
+        orca::web::CalibrationJob job;
+        std::promise<orca::web::SliceResult> completed;
+        auto future = completed.get_future();
+        orca::web::CalibrationRequest request;
+        REQUIRE(orca::web::calibration_default_params(kind, request.params));
+        request.params.filament_id = 0;
+        request.params.extruder_id = 0;
+        request.profiles = profiles;
+        request.gcode_path = temporary.path / (std::string(name) + ".gcode");
+        request.display_name = std::string(name) + ".gcode";
+        REQUIRE(job.start(std::move(request), {}, [&](orca::web::SliceResult result) {
+            completed.set_value(std::move(result));
+        }));
+        REQUIRE(future.wait_for(std::chrono::seconds(60)) == std::future_status::ready);
+        orca::web::SliceResult result = future.get();
+        INFO(result.error);
+        CHECK(result.calibration);
+        CHECK(result.success);
+        CHECK(std::filesystem::is_regular_file(result.gcode_path));
+        CHECK(result.statistics.gcode_bytes > 1024);
+        CHECK(result.toolpaths != nullptr);
+        return result;
+    };
+
+    const auto read_text = [](const std::filesystem::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+
+    const orca::web::SliceResult temperature =
+        generate(orca::web::CalibrationKind::temperature_tower, "temperature");
+    const std::string temperature_gcode = read_text(temperature.gcode_path);
+    CHECK(temperature_gcode.find("M104 S230") != std::string::npos);
+    CHECK(temperature_gcode.find("M104 S190") != std::string::npos);
+    generate(orca::web::CalibrationKind::max_volumetric_speed, "max-flow");
+    generate(orca::web::CalibrationKind::pressure_advance_line, "pressure-advance");
+    const orca::web::SliceResult retraction =
+        generate(orca::web::CalibrationKind::retraction_tower, "retraction");
+    const std::string retraction_gcode = read_text(retraction.gcode_path);
+    CHECK(retraction_gcode.find("; Calib_Retraction_tower:") != std::string::npos);
+
+    orca::web::CalibrationJob invalid_job;
+    std::promise<orca::web::SliceResult> invalid_completed;
+    auto invalid_future = invalid_completed.get_future();
+    orca::web::CalibrationRequest invalid_request;
+    REQUIRE(orca::web::calibration_default_params(orca::web::CalibrationKind::temperature_tower,
+                                                  invalid_request.params));
+    invalid_request.params.start = 190.0;
+    invalid_request.params.end = 230.0;
+    invalid_request.profiles = profiles;
+    invalid_request.gcode_path = temporary.path / "invalid.gcode";
+    REQUIRE(invalid_job.start(std::move(invalid_request), {}, [&](orca::web::SliceResult result) {
+        invalid_completed.set_value(std::move(result));
+    }));
+    REQUIRE(invalid_future.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    const orca::web::SliceResult invalid_result = invalid_future.get();
+    CHECK_FALSE(invalid_result.success);
+    CHECK(invalid_result.error.find("temperature") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(temporary.path / "invalid.gcode"));
+}
+#endif
 
 #ifdef ORCA_WEBGUI_HAS_LIBSLIC3R
 TEST_CASE("Processed G-code reports the filament slots actually used", "[WebGUI]")

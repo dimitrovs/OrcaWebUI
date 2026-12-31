@@ -9,6 +9,7 @@
 #include "model/SessionOutput.hpp"
 #include "printer/PrinterHostJob.hpp"
 #include "engine/SliceJob.hpp"
+#include "engine/CalibrationJob.hpp"
 #include "engine/SliceViewState.hpp"
 #include "engine/ProjectFileJob.hpp"
 #include "engine/ProjectFileViewState.hpp"
@@ -642,6 +643,47 @@ private:
     std::vector<Wt::WPushButton*>      m_imported_camera_view_buttons;
     bool                               m_section_enabled{false};
     double                             m_section_fraction{0.5};
+};
+
+class CalibrationPanel final : public Wt::WContainerWidget
+{
+public:
+    CalibrationPanel(ProjectSettings& settings, const SliceViewState& state,
+                     std::function<bool(CalibrationRequest)> start,
+                     std::function<void()> cancel,
+                     std::function<void()> open_preview,
+                     std::function<void()> open_device);
+
+    void show_progress(const SliceProgress& progress);
+    void show_result(const SliceResult& result);
+    void show_start_failure(const char* message);
+
+private:
+    CalibrationKind selected_mode() const;
+    void refresh_mode_controls();
+    void generate();
+
+    ProjectSettings& m_settings;
+    std::function<bool(CalibrationRequest)> m_start;
+    std::function<void()>                   m_cancel;
+    std::function<void()>                   m_open_preview;
+    std::function<void()>                   m_open_device;
+    Wt::WComboBox*                          m_mode{nullptr};
+    Wt::WComboBox*                          m_filament{nullptr};
+    Wt::WText*                              m_description{nullptr};
+    Wt::WText*                              m_start_label{nullptr};
+    Wt::WText*                              m_end_label{nullptr};
+    Wt::WText*                              m_step_label{nullptr};
+    Wt::WLineEdit*                          m_start_value{nullptr};
+    Wt::WLineEdit*                          m_end_value{nullptr};
+    Wt::WLineEdit*                          m_step_value{nullptr};
+    Wt::WCheckBox*                          m_resize{nullptr};
+    Wt::WPushButton*                        m_generate{nullptr};
+    Wt::WPushButton*                        m_cancel_button{nullptr};
+    Wt::WText*                              m_status{nullptr};
+    Wt::WProgressBar*                       m_progress{nullptr};
+    Wt::WContainerWidget*                   m_result_host{nullptr};
+    std::shared_ptr<Wt::WFileResource>      m_download;
 };
 
 class DevicePanel final : public Wt::WContainerWidget

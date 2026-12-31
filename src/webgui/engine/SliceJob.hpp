@@ -72,6 +72,7 @@ struct SliceResult
     std::uint64_t           project_fingerprint{0};
     std::uint64_t           settings_revision{0};
     std::string             display_name;
+    bool                    calibration{false};
 };
 
 using SliceProgressCallback   = std::function<void(const SliceProgress&)>;

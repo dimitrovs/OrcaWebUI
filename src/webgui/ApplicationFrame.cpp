@@ -94,6 +94,7 @@ ApplicationFrame::~ApplicationFrame()
     m_alive->store(false, std::memory_order_release);
     m_slice_job.cancel_and_wait();
     m_gcode_import_job.cancel_and_wait();
+    m_calibration_job.cancel_and_wait();
     m_backup_job.cancel_and_wait();
     m_auto_orient_job.cancel_and_wait();
     m_model_cut_job.cancel_and_wait();
@@ -144,6 +145,7 @@ void ApplicationFrame::create_header()
     static constexpr Item items[] = {
         {"Prepare", Workspace::prepare},
         {"Preview", Workspace::preview},
+        {"Calibration", Workspace::calibration},
         {"Device", Workspace::device},
         {"Project", Workspace::project},
         {"Preferences", Workspace::preferences},
@@ -610,6 +612,7 @@ void ApplicationFrame::show_workspace(Workspace workspace)
 
     m_prepare_panel = nullptr;
     m_preview_panel = nullptr;
+    m_calibration_panel = nullptr;
     m_project_panel = nullptr;
     m_content->clear();
     switch (workspace) {
@@ -641,6 +644,22 @@ void ApplicationFrame::show_workspace(Workspace workspace)
             [this]() { cancel_gcode_import(); });
         break;
     }
+    case Workspace::calibration:
+        m_calibration_panel = m_content->addNew<CalibrationPanel>(
+            m_project_settings, m_calibration_state,
+            [this](CalibrationRequest request) { return start_calibration(std::move(request)); },
+            [this]() { cancel_calibration(); },
+            [this]() {
+                if (m_calibration_state.result && m_calibration_state.result->success) {
+                    if (m_gcode_import_job.running())
+                        cancel_gcode_import();
+                    m_imported_gcode_state = {};
+                    m_imported_gcode_state.result = *m_calibration_state.result;
+                }
+                show_workspace(Workspace::preview);
+            },
+            [this]() { show_workspace(Workspace::device); });
+        break;
     case Workspace::device:
         m_content->addNew<DevicePanel>(m_store, m_project_settings, m_printer_connection, m_session_output,
                                        m_device_client,
@@ -1576,6 +1595,96 @@ void ApplicationFrame::cancel_gcode_import()
     m_imported_gcode_state.progress.message = "Canceling G-code import.";
     if (m_preview_panel)
         m_preview_panel->show_imported_gcode_progress(m_imported_gcode_state.progress);
+}
+
+bool ApplicationFrame::start_calibration(CalibrationRequest request)
+{
+    if (!CalibrationJob::available() || m_calibration_job.running())
+        return false;
+    std::error_code directory_error;
+    std::filesystem::create_directories(m_store.root(), directory_error);
+    if (directory_error) {
+        show_notice("The session storage directory is unavailable for calibration output.", NoticeKind::error);
+        return false;
+    }
+
+    const std::uint64_t generation = ++m_calibration_generation;
+    begin_slice_view(m_calibration_state, generation);
+    request.gcode_path = m_store.root() /
+                         ("calibration-" + std::to_string(m_next_calibration_id++) + ".gcode");
+    if (request.display_name.empty())
+        request.display_name = request.gcode_path.filename().string();
+    else
+        request.display_name = std::filesystem::path(request.display_name).filename().string();
+
+    const std::string session_id = Wt::WApplication::instance()->sessionId();
+    const auto alive = m_alive;
+    auto* updates = &m_session_updates;
+    m_session_updates.acquire();
+    const bool started = m_calibration_job.start(
+        std::move(request),
+        [this, alive, session_id, generation](SliceProgress progress) {
+            if (auto* server = Wt::WServer::instance())
+                server->post(session_id, [this, alive, generation, progress = std::move(progress)]() {
+                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance())
+                        return;
+                    if (!update_slice_view(m_calibration_state, generation, progress))
+                        return;
+                    if (m_calibration_panel)
+                        m_calibration_panel->show_progress(progress);
+                    Wt::WApplication::instance()->triggerUpdate();
+                });
+        },
+        [this, alive, session_id, generation, updates](SliceResult result) {
+            if (auto* server = Wt::WServer::instance())
+                server->post(session_id, [this, alive, generation, updates,
+                                           result = std::move(result)]() mutable {
+                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance()) {
+                        updates->release();
+                        return;
+                    }
+                    if (!complete_slice_view(m_calibration_state, generation, std::move(result))) {
+                        updates->release();
+                        return;
+                    }
+                    const SliceResult completed = *m_calibration_state.result;
+                    if (completed.success) {
+                        m_session_output.set({completed.gcode_path, completed.display_name,
+                                              completed.statistics.gcode_bytes, false, completed.used_filaments});
+                    }
+                    if (m_calibration_panel)
+                        m_calibration_panel->show_result(completed);
+                    if (completed.canceled)
+                        show_notice("Calibration canceled.", NoticeKind::information);
+                    else if (completed.success)
+                        show_notice("Calibration G-code is ready to download, inspect or print.", NoticeKind::success);
+                    else
+                        show_notice(completed.error.empty() ? "The calibration test could not be generated."
+                                                            : completed.error.c_str(),
+                                    NoticeKind::error);
+                    Wt::WApplication::instance()->triggerUpdate();
+                    updates->release();
+                });
+        });
+    if (!started) {
+        m_session_updates.release();
+        m_calibration_state = {};
+        show_notice("Another calibration test is already running.", NoticeKind::error);
+        return false;
+    }
+    if (m_calibration_panel)
+        m_calibration_panel->show_progress(m_calibration_state.progress);
+    return true;
+}
+
+void ApplicationFrame::cancel_calibration()
+{
+    if (!m_calibration_job.running())
+        return;
+    m_calibration_job.cancel();
+    m_calibration_state.progress.message = "Canceling the calibration test.";
+    if (m_calibration_panel)
+        m_calibration_panel->show_progress(m_calibration_state.progress);
 }
 
 void ApplicationFrame::load_connection_preferences()

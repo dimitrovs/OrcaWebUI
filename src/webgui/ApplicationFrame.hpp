@@ -3,6 +3,7 @@
 #include "Panels.hpp"
 #include "SessionUpdates.hpp"
 #include "engine/SliceViewState.hpp"
+#include "engine/CalibrationJob.hpp"
 #include "engine/ProjectFileViewState.hpp"
 #include "engine/GCodeImportJob.hpp"
 #include "engine/ModelArrangeJob.hpp"
@@ -36,6 +37,7 @@ enum class Workspace
 {
     prepare,
     preview,
+    calibration,
     device,
     project,
     preferences,
@@ -87,6 +89,8 @@ private:
     void cancel_slice();
     bool open_gcode_file(const std::filesystem::path& spool_path, const std::string& client_name);
     void cancel_gcode_import();
+    bool start_calibration(CalibrationRequest request);
+    void cancel_calibration();
     SliceViewState& slice_state_for(std::uint64_t plate_id);
     bool slice_result_is_current(const SliceResult& result) const;
     bool plate_slice_is_current(std::uint64_t plate_id) const;
@@ -112,6 +116,10 @@ private:
     std::unique_ptr<Wt::WTimer> m_slice_queue_timer;
     std::uint64_t m_current_slice_plate_id{0};
     GCodeImportJob m_gcode_import_job;
+    CalibrationJob m_calibration_job;
+    SliceViewState m_calibration_state;
+    std::uint64_t  m_calibration_generation{0};
+    std::uint64_t  m_next_calibration_id{1};
     SliceViewState m_imported_gcode_state;
     std::uint64_t  m_gcode_import_generation{0};
     std::uint64_t  m_next_gcode_id{1};
@@ -153,8 +161,9 @@ private:
     Wt::WPushButton*       m_status_preview_button{nullptr};
     PreparePanel*          m_prepare_panel{nullptr};
     PreviewPanel*          m_preview_panel{nullptr};
+    CalibrationPanel*      m_calibration_panel{nullptr};
     ProjectPanel*          m_project_panel{nullptr};
-    std::array<Wt::WPushButton*, 5> m_navigation{};
+    std::array<Wt::WPushButton*, 6> m_navigation{};
     Wt::WDialog* m_setup_dialog{nullptr};
     bool m_setup_wizard_applied{false};
 };

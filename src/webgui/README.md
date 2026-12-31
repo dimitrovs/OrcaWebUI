@@ -64,6 +64,17 @@ start under `/config/ssl`. Browser-side WebGL means no `/dev/dri` device is
 needed by the server; printer communication still runs entirely in the
 backend.
 
+The Calibration workspace runs temperature-tower, maximum-volumetric-speed,
+pressure-advance-line and retraction-tower tests through the real `libslic3r`
+print pipeline. It loads the same bundled DRC models as the desktop
+calibrations, applies their native printer, print and per-object overrides,
+uses `calib_default_params()` and `check_calib_params()` for defaults and range
+validation, and passes the selected parameters to `Print::set_calib_params()` so
+OrcaSlicer's own G-code calibration injection produces each test. Generation
+runs on a cancellable background worker. The resulting G-code is stored in the
+browser session and can be downloaded, opened immediately in the Wt toolpath
+Preview, or handed to the server-backed Device panel for upload.
+
 When configured as part of the full OrcaSlicer build, the web target links
 `libslic3r` and slices uploaded models in a background job. The Preview panel
 reports progress, supports cancellation, and serves the resulting G-code for

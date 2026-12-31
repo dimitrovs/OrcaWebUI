@@ -1,0 +1,74 @@
+#pragma once
+
+#include "SliceJob.hpp"
+#include "model/ProjectSettings.hpp"
+
+#include <atomic>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace orca::web {
+
+enum class CalibrationKind
+{
+    temperature_tower,
+    max_volumetric_speed,
+    pressure_advance_line,
+    retraction_tower,
+};
+
+struct CalibrationParameters
+{
+    CalibrationKind kind{CalibrationKind::temperature_tower};
+    int             filament_id{0};
+    int             extruder_id{0};
+    double          start{0.0};
+    double          end{1.0};
+    double          step{0.1};
+    bool            print_numbers{false};
+    bool            nozzle_based_resize{true};
+};
+
+struct CalibrationRequest
+{
+    CalibrationParameters params;
+    ProfileSelection    profiles;
+    std::filesystem::path gcode_path;
+    std::string           display_name;
+};
+
+bool calibration_default_params(CalibrationKind kind, CalibrationParameters& params);
+double calibration_round_temperature(double temperature);
+
+// Runs the native calibration G-code generators and the real libslic3r print
+// pipeline on a worker thread. The browser supplies only validated parameters;
+// model preparation, slicing, cancellation and output stay in this process.
+class CalibrationJob
+{
+public:
+    using ProgressCallback   = SliceProgressCallback;
+    using CompletionCallback = SliceCompletionCallback;
+
+    CalibrationJob();
+    ~CalibrationJob();
+
+    CalibrationJob(const CalibrationJob&) = delete;
+    CalibrationJob& operator=(const CalibrationJob&) = delete;
+
+    static bool available();
+
+    bool start(CalibrationRequest request, ProgressCallback progress, CompletionCallback complete);
+    void cancel();
+    void cancel_and_wait();
+    bool running() const;
+
+private:
+    std::thread       m_worker;
+    std::mutex        m_worker_mutex;
+    std::atomic<bool> m_running{false};
+    std::atomic<bool> m_canceled{false};
+};
+
+} // namespace orca::web

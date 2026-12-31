@@ -104,6 +104,9 @@ set(_webgui_engine_sources
     engine/TextEmbossJob.cpp
     engine/TextEmbossJob.hpp
     engine/TextEmbossInternal.hpp
+    engine/CalibrationJob.cpp
+    engine/CalibrationJob.hpp
+    engine/CalibrationEngineInternal.hpp
 )
 if (TARGET libslic3r)
     list(APPEND _webgui_engine_sources
@@ -131,6 +134,7 @@ if (TARGET libslic3r)
         engine/ModelPaintEngine.cpp
         engine/ModelReplaceEngine.cpp
         engine/TextEmbossEngine.cpp
+        engine/CalibrationEngine.cpp
     )
 else ()
     list(APPEND _webgui_engine_sources
@@ -152,6 +156,7 @@ else ()
         engine/ModelPaintUnavailable.cpp
         engine/ModelReplaceUnavailable.cpp
         engine/TextEmbossUnavailable.cpp
+        engine/CalibrationEngineUnavailable.cpp
     )
 endif ()
 

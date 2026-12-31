@@ -2891,6 +2891,65 @@ input {
     width: 100%;
 }
 
+.calibration-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 760px);
+}
+
+.calibration-form {
+    padding: 22px;
+}
+
+.calibration-form > .card-title,
+.calibration-result-card > .card-title {
+    display: block;
+    margin-bottom: 5px;
+}
+
+.calibration-profile-summary {
+    display: block;
+    margin-bottom: 14px;
+}
+
+.calibration-description {
+    margin: 8px 0 15px;
+    line-height: 1.55;
+}
+
+.calibration-fields {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.calibration-field {
+    display: grid;
+    min-width: 0;
+    gap: 5px;
+}
+
+.calibration-resize {
+    margin-top: 12px;
+}
+
+.calibration-result-host {
+    margin-top: 16px;
+}
+
+.calibration-result-card {
+    max-width: 760px;
+    padding: 20px;
+}
+
+.calibration-result-name {
+    margin-bottom: 12px;
+}
+
+.calibration-result-actions.project-model-actions {
+    justify-content: flex-start;
+    margin-top: 14px;
+}
+
 .device-job-actions {
     display: flex;
     margin-top: 24px;
@@ -3161,6 +3220,10 @@ input {
 
     .device-actions {
         flex-direction: column;
+    }
+
+    .calibration-fields {
+        grid-template-columns: 1fr;
     }
 
     .settings-column {

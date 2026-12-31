@@ -16,6 +16,37 @@ PrinterHostResult upload_printer_file(const PrinterHostRequest&,
     return {false, "The printer backend is unavailable in this standalone web build."};
 }
 
+FlashforgePrepareResult prepare_flashforge_host(const PrinterHostRequest&,
+                                                const ProfileSelection&,
+                                                const std::vector<std::uint32_t>&)
+{
+    return {false, "The Flashforge backend is unavailable in this standalone web build."};
+}
+
+bool flashforge_slot_matches_filament(const FlashforgeSlotInfo&, const FlashforgeFilamentInfo&)
+{
+    return false;
+}
+
+std::vector<int> auto_assign_flashforge_slots(const std::vector<FlashforgeFilamentInfo>& filaments,
+                                              const std::vector<FlashforgeSlotInfo>&)
+{
+    return std::vector<int>(filaments.size(), 0);
+}
+
+std::optional<std::string> validate_flashforge_upload(const FlashforgeUploadOptions&,
+                                                      const FlashforgePrepareResult&)
+{
+    return "The Flashforge backend is unavailable in this standalone web build.";
+}
+
+std::map<std::string, std::string> make_flashforge_extended_info(
+    const FlashforgeUploadOptions&,
+    const FlashforgePrepareResult&)
+{
+    return {};
+}
+
 PrinterHostJob::PrinterHostJob() = default;
 
 PrinterHostJob::~PrinterHostJob() = default;
@@ -50,6 +81,30 @@ void PrinterHostJob::cancel_and_wait()
 }
 
 bool PrinterHostJob::running() const
+{
+    return false;
+}
+
+FlashforgePrepareJob::FlashforgePrepareJob() = default;
+
+FlashforgePrepareJob::~FlashforgePrepareJob() = default;
+
+bool FlashforgePrepareJob::start(const PrinterHostRequest&, ProfileSelection,
+                                 std::vector<std::uint32_t>, CompleteCallback complete)
+{
+    (void)complete;
+    return false;
+}
+
+void FlashforgePrepareJob::cancel()
+{
+}
+
+void FlashforgePrepareJob::cancel_and_wait()
+{
+}
+
+bool FlashforgePrepareJob::running() const
 {
     return false;
 }
