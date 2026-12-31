@@ -34,7 +34,7 @@ namespace {
 std::unique_ptr<Wt::WApplication> create_application(const Wt::WEnvironment& environment)
 {
     auto application = std::make_unique<Wt::WApplication>(environment);
-    application->setTitle("OrcaSlicer Web");
+    application->setTitle("OrcaWebUI - unofficial OrcaSlicer fork");
     application->useStyleSheet(Wt::WLink("assets/orca.css"));
     application->root()->addNew<orca::web::ApplicationFrame>();
     return application;
@@ -167,16 +167,16 @@ int main(int argc, char* argv[])
         Wt::WServer server(static_cast<int>(arguments.size()), arguments.data(), WTHTTP_CONFIGURATION);
         server.addEntryPoint(Wt::EntryPointType::Application, create_application, "/");
         if (!server.start()) {
-            std::cerr << "OrcaSlicer Web could not start the HTTP server.\n";
+            std::cerr << "OrcaWebUI could not start the HTTP server.\n";
             return 1;
         }
-        std::cerr << "OrcaSlicer Web is ready.\n";
+        std::cerr << "OrcaWebUI is ready.\n";
         server.waitForShutdown();
     } catch (const Wt::WServer::Exception& error) {
-        std::cerr << "OrcaSlicer Web server error: " << error.what() << '\n';
+        std::cerr << "OrcaWebUI server error: " << error.what() << '\n';
         return 1;
     } catch (const std::exception& error) {
-        std::cerr << "OrcaSlicer Web startup error: " << error.what() << '\n';
+        std::cerr << "OrcaWebUI startup error: " << error.what() << '\n';
         return 1;
     }
     return 0;

@@ -1,4 +1,11 @@
-# OrcaSlicer Web
+# OrcaWebUI Web Interface
+
+**OrcaWebUI is an unofficial Web UI fork of OrcaSlicer, not affiliated with
+SoftFever or the OrcaSlicer project.** It was forked from
+[OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) version `2.6.0-dev` at
+upstream commit `f4873bcfff671581c1da22ff502a668c2d535aea`. See the
+[project README](../../README.md#upstream-fork-point) for attribution and fork
+details.
 
 This directory contains the Wt implementation of the application frame and
 the top-level workspaces. It can be built on its own while the rest of the GUI
@@ -36,13 +43,13 @@ configuration volume expected by `lscr.io/linuxserver/orcaslicer:latest`:
 Build and run it directly:
 
 ```sh
-docker build --build-arg BUILD_JOBS="$(nproc)" -t orcaslicer-web:latest .
+docker build --build-arg BUILD_JOBS="$(nproc)" -t orcawebui:latest .
 docker run -d \
-  --name orcaslicer-web \
+  --name orcawebui \
   -e PUID=1000 -e PGID=1000 -e TZ=Etc/UTC \
   -p 3000:3000 -p 3001:3001 \
   -v /path/to/config:/config \
-  orcaslicer-web:latest
+  orcawebui:latest
 ```
 
 `BUILD_JOBS` controls the number of parallel compiler jobs used by the
@@ -172,7 +179,7 @@ Project does not cancel an active save; completion is announced globally and
 the download link is rendered when Project is reopened.
 Web saves also embed a bounded metadata sidecar with original source files,
 editable names and separate transform records. Native OrcaSlicer still reads the
-standard 3MF geometry normally; reopening a web-saved project in OrcaSlicer Web
+standard 3MF geometry normally; reopening a web-saved project in OrcaWebUI
 replaces the archive entry with independently editable models again. Projects
 whose original sources exceed the sidecar budget remain valid native 3MF files.
 Each listed model can also be downloaded exactly as uploaded. In a full build,
@@ -218,7 +225,7 @@ When the native project adapter is available, web saves write plate names and
 object/instance membership into the native OrcaSlicer 3MF plate metadata and
 also retain the plate list in the optional web source sidecar. Native
 OrcaSlicer can therefore reopen the archive with the same plate arrangement;
-OrcaSlicer Web restores the named plates together with the editable source
+OrcaWebUI restores the named plates together with the editable source
 models. The current `OWM10` sidecar also retains the object/part/instance state,
 object and part native configurations, object variable layer height profiles,
 primitive volume geometry, and each plate's independent print settings; older

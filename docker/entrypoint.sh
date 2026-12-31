@@ -70,7 +70,7 @@ if [[ -n "${CUSTOM_USER:-}" && -n "${PASSWORD:-}" ]]; then
     printf '%s:%s\n' "${CUSTOM_USER}" "${password_hash}" > /config/nginx/htpasswd
     chmod 0600 /config/nginx/htpasswd
     cat > /config/nginx/auth.conf <<'EOF'
-auth_basic "OrcaSlicer Web";
+auth_basic "OrcaWebUI";
 auth_basic_user_file /config/nginx/htpasswd;
 EOF
 else

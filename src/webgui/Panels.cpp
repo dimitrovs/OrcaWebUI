@@ -876,7 +876,7 @@ void SetupWizard::render()
     clear();
 
     auto* heading = add_container(*this, "setup-wizard-heading");
-    add_text(*heading, "Set up OrcaSlicer", "setup-wizard-title");
+    add_text(*heading, "Set up OrcaWebUI", "setup-wizard-title");
     add_text(*heading, "Choose the printer, process and filaments used by this project. You can change them later in Prepare.",
              "setup-wizard-subtitle");
 
@@ -909,9 +909,9 @@ void SetupWizard::render()
     const char* next_label = "Next";
 
     if (m_page == 0) {
-        add_text(*body, "Welcome to Orca Slicer", "setup-wizard-card-title");
+        add_text(*body, "Welcome to OrcaWebUI", "setup-wizard-card-title");
         add_text(*body,
-                 "OrcaSlicer will be set up in a few steps. Select your printer family and nozzle first, then the "
+                 "OrcaWebUI will be set up in a few steps. Select your printer family and nozzle first, then the "
                  "process and compatible filaments.",
                  "setup-wizard-copy");
         auto* list = add_container(*body, "setup-wizard-list");

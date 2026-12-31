@@ -113,12 +113,12 @@ void ApplicationFrame::create_header()
     auto* bar = add_container(*header, "topbar");
 
     auto* brand = add_container(*bar, "brand");
-    auto* brand_mark = brand->addNew<Wt::WText>("O", Wt::TextFormat::Plain);
+    auto* brand_mark = brand->addNew<Wt::WText>("OW", Wt::TextFormat::Plain);
     brand_mark->addStyleClass("brand-mark");
     auto* brand_copy = add_container(*brand, "brand-copy");
-    auto* brand_name = brand_copy->addNew<Wt::WText>("ORCA", Wt::TextFormat::Plain);
+    auto* brand_name = brand_copy->addNew<Wt::WText>("ORCAWEBUI", Wt::TextFormat::Plain);
     brand_name->addStyleClass("brand-name");
-    auto* brand_subtitle = brand_copy->addNew<Wt::WText>("SLICER WEB", Wt::TextFormat::Plain);
+    auto* brand_subtitle = brand_copy->addNew<Wt::WText>("UNOFFICIAL FORK", Wt::TextFormat::Plain);
     brand_subtitle->addStyleClass("brand-subtitle");
 
     auto* actions = add_container(*bar, "header-actions");
@@ -458,7 +458,7 @@ void ApplicationFrame::show_setup_wizard(bool notify_unavailable)
     }
 
     m_setup_wizard_applied = false;
-    Wt::WDialog* dialog = addChild(std::make_unique<Wt::WDialog>("OrcaSlicer Setup Wizard"));
+    Wt::WDialog* dialog = addChild(std::make_unique<Wt::WDialog>("OrcaWebUI Setup Wizard"));
     m_setup_dialog = dialog;
     dialog->setModal(true);
     dialog->setWidth(Wt::WLength(920, Wt::LengthUnit::Pixel));

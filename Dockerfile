@@ -127,8 +127,8 @@ COPY docker/entrypoint.sh /usr/local/bin/orca-web-entrypoint
 RUN chmod 0755 /usr/local/bin/orca-web-entrypoint \
     && rm -f /etc/nginx/sites-enabled/default
 
-LABEL org.opencontainers.image.title="OrcaSlicer Web" \
-      org.opencontainers.image.description="OrcaSlicer with its Wt web GUI and native slicing engine" \
+LABEL org.opencontainers.image.title="OrcaWebUI" \
+      org.opencontainers.image.description="Unofficial Web UI fork of OrcaSlicer with the native slicing engine" \
       org.opencontainers.image.source="https://github.com/dimitrovs/OrcaWebUI" \
       org.opencontainers.image.licenses="AGPL-3.0"
 
