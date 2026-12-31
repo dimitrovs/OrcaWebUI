@@ -652,7 +652,9 @@ public:
                      std::function<bool(CalibrationRequest)> start,
                      std::function<void()> cancel,
                      std::function<void()> open_preview,
-                     std::function<void()> open_device);
+                     std::function<void()> open_device,
+                     const CalibrationParameters* last_params = nullptr,
+                     std::function<void(const ProfileSelection&)> store_profiles = {});
 
     void show_progress(const SliceProgress& progress);
     void show_result(const SliceResult& result);
@@ -668,6 +670,9 @@ private:
     std::function<void()>                   m_cancel;
     std::function<void()>                   m_open_preview;
     std::function<void()>                   m_open_device;
+    std::function<void(const ProfileSelection&)> m_store_profiles;
+    CalibrationParameters                  m_last_params;
+    bool                                   m_has_last_params{false};
     Wt::WComboBox*                          m_mode{nullptr};
     Wt::WComboBox*                          m_filament{nullptr};
     Wt::WContainerWidget*                   m_fields{nullptr};

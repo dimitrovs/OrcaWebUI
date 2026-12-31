@@ -709,6 +709,11 @@ ParsedPrintOverrides parse_print_overrides(const PrintOverrideInput& input)
         }
         result.values["filament_flow_ratio"] = input.filament_flow_ratio;
     }
+    if (!parse_boolean(input.enable_pressure_advance, "enable_pressure_advance", result.values,
+                       result.error, "Pressure advance") ||
+        !parse_bounded(input.pressure_advance, "pressure_advance", 0.0, 2.0, result.values,
+                       result.error, "Pressure-advance value"))
+        return result;
     if (!parse_bounded(input.print_flow_ratio, "print_flow_ratio", 0.01, 2.0, result.values, result.error,
                        "Object flow ratio") ||
         !parse_boolean(input.set_other_flow_ratios, "set_other_flow_ratios", result.values, result.error,
@@ -1103,6 +1108,8 @@ ParsedPrintOverrides parse_print_overrides(const PrintOverrides& values)
         {"chamber_temperature", &PrintOverrideInput::chamber_temperature},
         {"chamber_minimal_temperature", &PrintOverrideInput::chamber_minimal_temperature},
         {"filament_flow_ratio", &PrintOverrideInput::filament_flow_ratio},
+        {"enable_pressure_advance", &PrintOverrideInput::enable_pressure_advance},
+        {"pressure_advance", &PrintOverrideInput::pressure_advance},
         {"print_flow_ratio", &PrintOverrideInput::print_flow_ratio},
         {"set_other_flow_ratios", &PrintOverrideInput::set_other_flow_ratios},
         {"first_layer_flow_ratio", &PrintOverrideInput::first_layer_flow_ratio},

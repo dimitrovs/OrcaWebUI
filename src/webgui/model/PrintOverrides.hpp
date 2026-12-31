@@ -196,6 +196,8 @@ inline constexpr const char* supported_print_override_keys[]{
     "chamber_temperature",
     "chamber_minimal_temperature",
     "filament_flow_ratio",
+    "enable_pressure_advance",
+    "pressure_advance",
     "print_flow_ratio",
     "set_other_flow_ratios",
     "first_layer_flow_ratio",
@@ -525,6 +527,8 @@ struct PrintOverrideInput
     std::string chamber_temperature;
     std::string chamber_minimal_temperature;
     std::string filament_flow_ratio;
+    std::string enable_pressure_advance;
+    std::string pressure_advance;
     std::string print_flow_ratio;
     std::string set_other_flow_ratios;
     std::string first_layer_flow_ratio;

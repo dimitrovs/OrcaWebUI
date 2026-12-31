@@ -80,6 +80,7 @@ bool calibration_default_params(const ProfileSelection& profiles, CalibrationKin
     params.flow_linear = defaults.is_linear;
     params.flow_pass = defaults.pass;
     params.flow_monotonic = defaults.pattern == Slic3r::InfillPattern::ipMonotonic;
+    params.cornering_junction_deviation = Slic3r::has_junction_deviation(config);
     if (mode == Slic3r::CalibMode::Calib_Input_shaping_freq) {
         params.start = defaults.freqStartX;
         params.end = defaults.freqEndX;

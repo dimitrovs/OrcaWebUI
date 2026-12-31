@@ -9290,13 +9290,20 @@ CalibrationPanel::CalibrationPanel(ProjectSettings& settings, const SliceViewSta
                                    std::function<bool(CalibrationRequest)> start,
                                    std::function<void()> cancel,
                                    std::function<void()> open_preview,
-                                   std::function<void()> open_device)
+                                   std::function<void()> open_device,
+                                   const CalibrationParameters* last_params,
+                                   std::function<void(const ProfileSelection&)> store_profiles)
     : m_settings(settings),
       m_start(std::move(start)),
       m_cancel(std::move(cancel)),
       m_open_preview(std::move(open_preview)),
-      m_open_device(std::move(open_device))
+      m_open_device(std::move(open_device)),
+      m_store_profiles(std::move(store_profiles))
 {
+    if (last_params != nullptr) {
+        m_last_params = *last_params;
+        m_has_last_params = true;
+    }
     addStyleClass("workspace workspace-calibration");
     auto* heading = add_container(*this, "workspace-heading");
     add_text(*heading, "Calibration", "workspace-title");
@@ -9837,10 +9844,13 @@ void CalibrationPanel::generate()
 
     m_generate->disable();
     m_status->setText("Starting the calibration test.");
+    const CalibrationParameters applied_params = request.params;
     if (!m_start(std::move(request))) {
         show_start_failure("Another calibration test is already running, or the calibration engine is unavailable.");
         return;
     }
+    m_last_params = applied_params;
+    m_has_last_params = true;
     m_progress->setHidden(false);
     m_progress->setValue(0);
     m_cancel_button->setHidden(false);
@@ -9933,6 +9943,51 @@ void CalibrationPanel::show_result(const SliceResult& result)
     device->clicked().connect([this]() {
         if (m_open_device)
             m_open_device();
+    });
+
+    if (!m_has_last_params)
+        return;
+    const CalibrationParameters applied = m_last_params;
+    const CalibrationResultSpec apply_spec = calibration_result_spec(applied);
+    if (apply_spec.label.empty())
+        return;
+
+    auto* apply = add_container(*card, "calibration-apply");
+    add_text(*apply, "Apply measured result", "card-title");
+    add_text(*apply,
+             "Print the calibration test, select the best result, and enter that measured value. It will be saved as an undoable project override.",
+             "muted-copy");
+    auto* apply_row = add_container(*apply, "calibration-apply-row");
+    auto* apply_field = add_container(*apply_row, "calibration-field");
+    add_text(*apply_field, apply_spec.label, "override-label");
+    auto* apply_input = apply_field->addNew<Wt::WLineEdit>();
+    apply_input->addStyleClass("override-input calibration-result-input");
+    apply_input->setPlaceholderText("Enter the measured result");
+    auto* apply_button = apply_row->addNew<Wt::WPushButton>("Apply to project");
+    apply_button->addStyleClass("button button-secondary calibration-apply-button");
+    auto* apply_status = add_text(*apply, "No measured result has been applied.",
+                                  "muted-copy calibration-apply-status");
+    apply_button->clicked().connect([this, apply_input, apply_status, applied, apply_spec]() {
+        double measured = 0.0;
+        if (!parse_decimal_in_range(apply_input->text().toUTF8(), apply_spec.minimum, apply_spec.maximum,
+                                    measured)) {
+            apply_status->setText("Enter a value within " + format_number(apply_spec.minimum) + " to " +
+                                  format_number(apply_spec.maximum) + ".");
+            return;
+        }
+
+        ProfileSelection selection = m_settings.snapshot();
+        const CalibrationApplyResult applied_result =
+            apply_calibration_result(selection, applied, measured);
+        if (!applied_result.ok) {
+            apply_status->setText(applied_result.error);
+            return;
+        }
+        m_settings.commit(selection);
+        if (m_store_profiles)
+            m_store_profiles(m_settings.snapshot());
+        apply_status->setText(applied_result.summary +
+                              ". Applied to the project settings; Undo is available in Prepare.");
     });
 }
 

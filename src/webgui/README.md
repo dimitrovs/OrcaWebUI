@@ -82,6 +82,10 @@ supports them, damping, and the same firmware-specific shaper list as the
 desktop dialogs. VFA tests expose nozzle scaling and optional automatic speed
 fitting against compatible process layer heights and the selected filament's
 volumetric limit through libslic3r's native `fit_vfa_speed()` rules.
+After a test is generated, the result panel accepts the measured value and
+applies the corresponding temperature, flow, volumetric limit, pressure
+advance, retraction, outer-wall speed, cornering or input-shaping result as an
+undoable project override persisted with the browser profile state.
 
 When configured as part of the full OrcaSlicer build, the web target links
 `libslic3r` and slices uploaded models in a background job. The Preview panel

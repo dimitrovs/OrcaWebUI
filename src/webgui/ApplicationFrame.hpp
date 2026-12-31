@@ -118,6 +118,8 @@ private:
     GCodeImportJob m_gcode_import_job;
     CalibrationJob m_calibration_job;
     SliceViewState m_calibration_state;
+    CalibrationParameters m_calibration_params;
+    bool                   m_calibration_has_params{false};
     std::uint64_t  m_calibration_generation{0};
     std::uint64_t  m_next_calibration_id{1};
     SliceViewState m_imported_gcode_state;

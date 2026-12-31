@@ -745,6 +745,128 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
 }
 #endif
 
+TEST_CASE("Calibration results update the intended project overrides", "[WebGUI]")
+{
+    orca::web::ProfileSelection selection;
+    orca::web::CalibrationParameters params;
+    orca::web::CalibrationApplyResult applied;
+
+    params.kind = orca::web::CalibrationKind::temperature_tower;
+    applied = orca::web::apply_calibration_result(selection, params, 215.4);
+    REQUIRE(applied.ok);
+    CHECK(selection.overrides.at("nozzle_temperature") == "215");
+    CHECK(selection.overrides.at("nozzle_temperature_initial_layer") == "215");
+
+    params = {};
+    params.kind = orca::web::CalibrationKind::max_volumetric_speed;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 18.5).ok);
+    CHECK(selection.overrides.at("filament_max_volumetric_speed") == "18.5");
+
+    params = {};
+    params.kind = orca::web::CalibrationKind::pressure_advance_tower;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 0.04).ok);
+    CHECK(selection.overrides.at("enable_pressure_advance") == "1");
+    CHECK(selection.overrides.at("pressure_advance") == "0.04");
+
+    params = {};
+    params.kind = orca::web::CalibrationKind::flow_rate;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 0.97).ok);
+    CHECK(selection.overrides.at("filament_flow_ratio") == "0.97");
+
+    params = {};
+    params.kind = orca::web::CalibrationKind::retraction_tower;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 0.8).ok);
+    CHECK(selection.overrides.at("retraction_length") == "0.8");
+
+    params = {};
+    params.kind = orca::web::CalibrationKind::vfa_tower;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 125.0).ok);
+    CHECK(selection.overrides.at("outer_wall_speed") == "125");
+
+    params = {};
+    params.kind = orca::web::CalibrationKind::cornering;
+    params.cornering_junction_deviation = true;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 0.03).ok);
+    CHECK(selection.overrides.at("default_junction_deviation") == "0.03");
+    params.cornering_junction_deviation = false;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 8.0).ok);
+    CHECK(selection.overrides.at("default_jerk") == "8");
+
+    params = {};
+    params.kind = orca::web::CalibrationKind::input_shaping_frequency;
+    params.shaper_type = "ZV";
+    params.input_shaping_damping = 0.15;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 48.5).ok);
+    CHECK(selection.native_overrides.at("input_shaping_type") == "ZV");
+    CHECK(selection.native_overrides.at("input_shaping_freq_x") == "48.5");
+    CHECK(selection.native_overrides.at("input_shaping_freq_y") == "48.5");
+    CHECK(selection.native_overrides.at("input_shaping_damp_x") == "0.15");
+    CHECK(selection.native_overrides.at("input_shaping_damp_y") == "0.15");
+
+    params = {};
+    params.kind = orca::web::CalibrationKind::input_shaping_damping;
+    params.shaper_type = "MZV";
+    params.auxiliary_start = 42.0;
+    params.auxiliary_end = 46.0;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 0.2).ok);
+    CHECK(selection.native_overrides.at("input_shaping_type") == "MZV");
+    CHECK(selection.native_overrides.at("input_shaping_freq_x") == "42");
+    CHECK(selection.native_overrides.at("input_shaping_freq_y") == "46");
+    CHECK(selection.native_overrides.at("input_shaping_damp_x") == "0.2");
+    CHECK(selection.native_overrides.at("input_shaping_damp_y") == "0.2");
+
+    const orca::web::ProfileSelection before_invalid = selection;
+    params.kind = orca::web::CalibrationKind::flow_rate;
+    applied = orca::web::apply_calibration_result(selection, params, 3.0);
+    CHECK_FALSE(applied.ok);
+    CHECK(selection.overrides == before_invalid.overrides);
+    CHECK(selection.native_overrides == before_invalid.native_overrides);
+}
+
+#ifdef ORCA_WEBGUI_HAS_LIBSLIC3R
+TEST_CASE("Calibration result overrides resolve through the real profile pipeline", "[WebGUI]")
+{
+    const auto& catalog = orca::web::load_profile_catalog();
+    REQUIRE(catalog.available());
+    orca::web::ProfileSelection selection = orca::web::default_profile_selection(catalog);
+
+    orca::web::CalibrationParameters params;
+    params.kind = orca::web::CalibrationKind::flow_rate;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 0.97).ok);
+    params = {};
+    params.kind = orca::web::CalibrationKind::pressure_advance_pattern;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 0.04).ok);
+    params = {};
+    params.kind = orca::web::CalibrationKind::input_shaping_frequency;
+    params.shaper_type = "2HUMP_EI";
+    params.input_shaping_damping = 0.15;
+    REQUIRE(orca::web::apply_calibration_result(selection, params, 48.5).ok);
+
+    std::string error;
+    const Slic3r::DynamicPrintConfig config = orca::web::detail::profile_config(selection, error);
+    INFO(error);
+    REQUIRE(error.empty());
+    const auto* flow = config.option<Slic3r::ConfigOptionFloatsNullable>("filament_flow_ratio");
+    REQUIRE(flow != nullptr);
+    CHECK_THAT(flow->get_at(0), Catch::Matchers::WithinAbs(0.97, 1e-9));
+    const auto* enabled = config.option<Slic3r::ConfigOptionBools>("enable_pressure_advance");
+    REQUIRE(enabled != nullptr);
+    CHECK(enabled->get_at(0));
+    const auto* pressure_advance = config.option<Slic3r::ConfigOptionFloats>("pressure_advance");
+    REQUIRE(pressure_advance != nullptr);
+    CHECK_THAT(pressure_advance->get_at(0), Catch::Matchers::WithinAbs(0.04, 1e-9));
+    const auto* shaper = config.option<Slic3r::ConfigOptionEnum<Slic3r::InputShaperType>>("input_shaping_type");
+    REQUIRE(shaper != nullptr);
+    CHECK(shaper->value == Slic3r::InputShaperType::TwoHumpEI);
+    const auto* frequency_x = config.option<Slic3r::ConfigOptionFloat>("input_shaping_freq_x");
+    const auto* frequency_y = config.option<Slic3r::ConfigOptionFloat>("input_shaping_freq_y");
+    REQUIRE(frequency_x != nullptr);
+    REQUIRE(frequency_y != nullptr);
+    CHECK_THAT(frequency_x->value, Catch::Matchers::WithinAbs(48.5, 1e-9));
+    CHECK_THAT(frequency_y->value, Catch::Matchers::WithinAbs(48.5, 1e-9));
+}
+#endif
+
 #ifdef ORCA_WEBGUI_HAS_LIBSLIC3R
 TEST_CASE("Processed G-code reports the filament slots actually used", "[WebGUI]")
 {
@@ -1633,6 +1755,8 @@ TEST_CASE("Web print overrides accept only bounded process values", "[WebGUI]")
     detailed.chamber_temperature = "45";
     detailed.chamber_minimal_temperature = "40";
     detailed.filament_flow_ratio = "0.97";
+    detailed.enable_pressure_advance = "true";
+    detailed.pressure_advance = "0.04";
     detailed.print_flow_ratio = "0.95";
     detailed.set_other_flow_ratios = "true";
     detailed.first_layer_flow_ratio = "1.02";
@@ -1823,6 +1947,8 @@ TEST_CASE("Web print overrides accept only bounded process values", "[WebGUI]")
     CHECK(detailed_result.values.at("chamber_temperature") == "45");
     CHECK(detailed_result.values.at("chamber_minimal_temperature") == "40");
     CHECK(detailed_result.values.at("filament_flow_ratio") == "0.97");
+    CHECK(detailed_result.values.at("enable_pressure_advance") == "1");
+    CHECK(detailed_result.values.at("pressure_advance") == "0.04");
     CHECK(detailed_result.values.at("print_flow_ratio") == "0.95");
     CHECK(detailed_result.values.at("set_other_flow_ratios") == "1");
     CHECK(detailed_result.values.at("first_layer_flow_ratio") == "1.02");
@@ -1938,6 +2064,9 @@ TEST_CASE("Web print overrides accept only bounded process values", "[WebGUI]")
     orca::web::PrintOverrideInput invalid_flow_ratio;
     invalid_flow_ratio.print_flow_ratio = "0.001";
     CHECK_FALSE(orca::web::parse_print_overrides(invalid_flow_ratio).ok);
+    orca::web::PrintOverrideInput invalid_pressure_advance;
+    invalid_pressure_advance.pressure_advance = "3";
+    CHECK_FALSE(orca::web::parse_print_overrides(invalid_pressure_advance).ok);
     orca::web::PrintOverrideInput invalid_bridge_density;
     invalid_bridge_density.bridge_density = "5";
     CHECK_FALSE(orca::web::parse_print_overrides(invalid_bridge_density).ok);

@@ -43,6 +43,7 @@ struct CalibrationParameters
     bool            print_numbers{false};
     bool            nozzle_based_resize{true};
     bool            input_shaping_single_axis{false};
+    bool            cornering_junction_deviation{false};
     bool            vfa_auto_adjust{true};
     std::vector<double> accelerations;
     std::vector<double> speeds;
@@ -59,9 +60,27 @@ struct CalibrationRequest
     std::string           display_name;
 };
 
+struct CalibrationResultSpec
+{
+    std::string label;
+    double      minimum{0.0};
+    double      maximum{1000.0};
+};
+
+struct CalibrationApplyResult
+{
+    bool        ok{false};
+    std::string error;
+    std::string summary;
+};
+
 bool calibration_default_params(const ProfileSelection& profiles, CalibrationKind kind,
                                 CalibrationParameters& params);
 double calibration_round_temperature(double temperature);
+CalibrationResultSpec calibration_result_spec(const CalibrationParameters& params);
+CalibrationApplyResult apply_calibration_result(ProfileSelection& selection,
+                                                const CalibrationParameters& params,
+                                                double measured);
 
 // Runs the native calibration G-code generators and the real libslic3r print
 // pipeline on a worker thread. The browser supplies only validated parameters;

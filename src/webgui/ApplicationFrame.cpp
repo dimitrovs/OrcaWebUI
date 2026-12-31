@@ -658,7 +658,9 @@ void ApplicationFrame::show_workspace(Workspace workspace)
                 }
                 show_workspace(Workspace::preview);
             },
-            [this]() { show_workspace(Workspace::device); });
+            [this]() { show_workspace(Workspace::device); },
+            m_calibration_has_params ? &m_calibration_params : nullptr,
+            [this](const ProfileSelection& profiles) { store_project_profiles(profiles); });
         break;
     case Workspace::device:
         m_content->addNew<DevicePanel>(m_store, m_project_settings, m_printer_connection, m_session_output,
@@ -766,6 +768,8 @@ void ApplicationFrame::clear_project()
     m_model_replace_job.cancel_and_wait();
     m_model_export_job.cancel_and_wait();
     m_store.clear();
+    m_calibration_has_params = false;
+    m_calibration_params = {};
     m_project_settings.clear_history();
     m_session_output.clear();
     show_notice("A new empty project is ready.", NoticeKind::information);
@@ -1618,6 +1622,7 @@ bool ApplicationFrame::start_calibration(CalibrationRequest request)
         request.display_name = std::filesystem::path(request.display_name).filename().string();
 
     const std::string session_id = Wt::WApplication::instance()->sessionId();
+    const CalibrationParameters requested_params = request.params;
     const auto alive = m_alive;
     auto* updates = &m_session_updates;
     m_session_updates.acquire();
@@ -1672,6 +1677,8 @@ bool ApplicationFrame::start_calibration(CalibrationRequest request)
         show_notice("Another calibration test is already running.", NoticeKind::error);
         return false;
     }
+    m_calibration_params = requested_params;
+    m_calibration_has_params = true;
     if (m_calibration_panel)
         m_calibration_panel->show_progress(m_calibration_state.progress);
     return true;
