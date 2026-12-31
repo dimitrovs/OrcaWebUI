@@ -9339,7 +9339,7 @@ CalibrationPanel::CalibrationPanel(ProjectSettings& settings, const SliceViewSta
     m_filament->setCurrentIndex(0);
 
     m_description = add_text(*form, "", "muted-copy calibration-description");
-    auto* fields = add_container(*form, "calibration-fields");
+    auto* fields = m_fields = add_container(*form, "calibration-fields");
     auto add_field = [&](const char* initial_label, Wt::WText*& label, Wt::WLineEdit*& input) {
         auto* field = add_container(*fields, "calibration-field");
         label = add_text(*field, initial_label, "override-label");
@@ -9353,6 +9353,9 @@ CalibrationPanel::CalibrationPanel(ProjectSettings& settings, const SliceViewSta
     m_acceleration_value->setPlaceholderText("Profile default; comma-separated");
     add_field("Speeds (optional)", m_speed_label, m_speed_value);
     m_speed_value->setPlaceholderText("Profile default; comma-separated");
+    add_field("Y start frequency (Hz)", m_secondary_start_label, m_secondary_start_value);
+    add_field("Y end frequency (Hz)", m_secondary_end_label, m_secondary_end_value);
+    add_field("Input-shaping value", m_shaping_value_label, m_shaping_value);
     auto add_combo_field = [&](const char* initial_label, Wt::WText*& label,
                                Wt::WComboBox*& input) {
         auto* field = add_container(*fields, "calibration-field");
@@ -9368,6 +9371,15 @@ CalibrationPanel::CalibrationPanel(ProjectSettings& settings, const SliceViewSta
     add_combo_field("Top surface pattern", m_flow_pattern_label, m_flow_pattern);
     m_flow_pattern->addItem("Archimedean chords");
     m_flow_pattern->addItem("Monotonic");
+    add_combo_field("Input shaper type", m_shaper_type_label, m_shaper_type);
+
+    m_print_numbers = form->addNew<Wt::WCheckBox>("Print pressure-advance numbers");
+    m_print_numbers->addStyleClass("travel-toggle calibration-print-numbers");
+    m_print_numbers->setChecked(true);
+
+    m_vfa_auto_adjust = form->addNew<Wt::WCheckBox>("Auto-adjust to maximum volumetric speed");
+    m_vfa_auto_adjust->addStyleClass("travel-toggle calibration-vfa-auto-adjust");
+    m_vfa_auto_adjust->setChecked(true);
 
     m_resize = form->addNew<Wt::WCheckBox>("Scale to the selected nozzle diameter");
     m_resize->addStyleClass("travel-toggle calibration-resize");
@@ -9429,26 +9441,46 @@ CalibrationKind CalibrationPanel::selected_mode() const
 void CalibrationPanel::refresh_mode_controls()
 {
     const CalibrationKind mode = selected_mode();
+    const bool shaping_mode = mode == CalibrationKind::input_shaping_frequency ||
+                              mode == CalibrationKind::input_shaping_damping;
+    if (shaping_mode)
+        m_fields->addStyleClass("calibration-fields-two");
+    else
+        m_fields->removeStyleClass("calibration-fields-two");
     CalibrationParameters defaults;
     calibration_default_params(m_settings.snapshot(), mode, defaults);
     double start = defaults.start;
     double end = defaults.end;
     double step = defaults.step;
-    m_start_label->setHidden(false);
-    m_start_value->setHidden(false);
-    m_end_label->setHidden(false);
-    m_end_value->setHidden(false);
-    m_step_label->setHidden(false);
-    m_step_value->setHidden(false);
-    m_acceleration_label->setHidden(true);
-    m_acceleration_value->setHidden(true);
-    m_speed_label->setHidden(true);
-    m_speed_value->setHidden(true);
+    double secondary_start = defaults.auxiliary_start;
+    double secondary_end = defaults.auxiliary_end;
+    double shaping_value = defaults.input_shaping_damping;
+    auto set_field_hidden = [](Wt::WText* label, Wt::WWidget* control, bool hidden) {
+        if (label != nullptr) {
+            label->setHidden(hidden);
+            if (Wt::WWidget* parent = label->parent())
+                parent->setHidden(hidden);
+        }
+        if (control != nullptr) {
+            control->setHidden(hidden);
+            if (Wt::WWidget* parent = control->parent())
+                parent->setHidden(hidden);
+        }
+    };
+    set_field_hidden(m_start_label, m_start_value, false);
+    set_field_hidden(m_end_label, m_end_value, false);
+    set_field_hidden(m_step_label, m_step_value, false);
+    set_field_hidden(m_acceleration_label, m_acceleration_value, true);
+    set_field_hidden(m_speed_label, m_speed_value, true);
+    set_field_hidden(m_secondary_start_label, m_secondary_start_value, true);
+    set_field_hidden(m_secondary_end_label, m_secondary_end_value, true);
+    set_field_hidden(m_shaping_value_label, m_shaping_value, true);
+    set_field_hidden(m_shaper_type_label, m_shaper_type, true);
+    m_print_numbers->setHidden(true);
+    m_vfa_auto_adjust->setHidden(true);
     m_resize->setHidden(true);
-    m_flow_method_label->setHidden(true);
-    m_flow_method->setHidden(true);
-    m_flow_pattern_label->setHidden(true);
-    m_flow_pattern->setHidden(true);
+    set_field_hidden(m_flow_method_label, m_flow_method, true);
+    set_field_hidden(m_flow_pattern_label, m_flow_pattern, true);
     switch (mode) {
     case CalibrationKind::temperature_tower:
         m_start_label->setText("Start temperature (C)");
@@ -9473,6 +9505,8 @@ void CalibrationPanel::refresh_mode_controls()
         m_end_label->setText("End pressure advance");
         m_step_label->setText("Pressure advance step");
         m_step_value->enable();
+        m_print_numbers->setHidden(false);
+        m_print_numbers->setChecked(defaults.print_numbers);
         m_description->setText(
             "Generates OrcaSlicer's numbered pressure-advance lines with speeds capped by the selected filament's volumetric limit.");
         break;
@@ -9489,26 +9523,19 @@ void CalibrationPanel::refresh_mode_controls()
         m_end_label->setText("End pressure advance");
         m_step_label->setText("Pressure advance step");
         m_step_value->enable();
-        m_acceleration_label->setHidden(false);
-        m_acceleration_value->setHidden(false);
-        m_speed_label->setHidden(false);
-        m_speed_value->setHidden(false);
+        set_field_hidden(m_acceleration_label, m_acceleration_value, false);
+        set_field_hidden(m_speed_label, m_speed_value, false);
         m_acceleration_value->setText("");
         m_speed_value->setText("");
         m_description->setText(
             "Generates OrcaSlicer's native PA pattern handles and numbered G-code. Optional comma-separated speeds and accelerations create a batch; blank values use the selected process profile.");
         break;
     case CalibrationKind::flow_rate:
-        m_start_label->setHidden(true);
-        m_start_value->setHidden(true);
-        m_end_label->setHidden(true);
-        m_end_value->setHidden(true);
-        m_step_label->setHidden(true);
-        m_step_value->setHidden(true);
-        m_flow_method_label->setHidden(false);
-        m_flow_method->setHidden(false);
-        m_flow_pattern_label->setHidden(false);
-        m_flow_pattern->setHidden(false);
+        set_field_hidden(m_start_label, m_start_value, true);
+        set_field_hidden(m_end_label, m_end_value, true);
+        set_field_hidden(m_step_label, m_step_value, true);
+        set_field_hidden(m_flow_method_label, m_flow_method, false);
+        set_field_hidden(m_flow_pattern_label, m_flow_pattern, false);
         m_flow_method->setCurrentIndex((defaults.flow_linear ? 2 : 0) + (defaults.flow_pass == 2 ? 1 : 0));
         m_flow_pattern->setCurrentIndex(defaults.flow_monotonic ? 1 : 0);
         m_description->setText(
@@ -9528,40 +9555,73 @@ void CalibrationPanel::refresh_mode_controls()
         m_step_label->setText("Speed step (mm/s)");
         m_step_value->enable();
         m_resize->setHidden(false);
+        m_vfa_auto_adjust->setHidden(false);
+        m_vfa_auto_adjust->setChecked(defaults.vfa_auto_adjust);
         m_description->setText(
             "Slices the native VFA tower over the selected outer-wall speed range. Each block spans the fixed number of layers used by OrcaSlicer's VFA G-code stepping.");
         break;
     case CalibrationKind::cornering:
         m_start_label->setText("Start cornering value");
         m_end_label->setText("End cornering value");
-        m_step_label->setHidden(true);
-        m_step_value->setHidden(true);
+        set_field_hidden(m_step_label, m_step_value, true);
         m_description->setText(
             "Slices the ringing tower with the printer's native junction-deviation or jerk ramp and input shaping disabled.");
         break;
     case CalibrationKind::input_shaping_frequency:
-        m_start_label->setText("Start frequency (Hz)");
-        m_end_label->setText("End frequency (Hz)");
-        m_step_label->setHidden(true);
-        m_step_value->setHidden(true);
+        m_start_label->setText("X start frequency (Hz)");
+        m_end_label->setText("X end frequency (Hz)");
+        set_field_hidden(m_step_label, m_step_value, true);
+        m_secondary_start_label->setText("Y start frequency (Hz)");
+        m_secondary_end_label->setText("Y end frequency (Hz)");
+        set_field_hidden(m_secondary_start_label, m_secondary_start_value,
+                         defaults.input_shaping_single_axis);
+        set_field_hidden(m_secondary_end_label, m_secondary_end_value,
+                         defaults.input_shaping_single_axis);
+        m_shaping_value_label->setText("Damping ratio");
+        set_field_hidden(m_shaping_value_label, m_shaping_value, false);
+        if (!defaults.shaper_types.empty()) {
+            set_field_hidden(m_shaper_type_label, m_shaper_type, false);
+            fill_combo(*m_shaper_type, defaults.shaper_types, defaults.shaper_type);
+        }
+        if (defaults.input_shaping_single_axis) {
+            secondary_start = start;
+            secondary_end = end;
+        }
         m_description->setText(
-            "Slices the ringing tower while sweeping frequency at the native calibration damping ratio of " +
-            format_number(defaults.auxiliary_start) + ".");
+            defaults.input_shaping_single_axis
+                ? "Slices the ringing tower while sweeping one frequency range shared by both axes, using the native calibration damping ratio."
+                : "Slices the ringing tower while sweeping X and Y frequencies independently at the selected damping ratio and firmware shaper type.");
         break;
     case CalibrationKind::input_shaping_damping:
         m_start_label->setText("Start damping ratio");
         m_end_label->setText("End damping ratio");
-        m_step_label->setHidden(true);
-        m_step_value->setHidden(true);
+        set_field_hidden(m_step_label, m_step_value, true);
+        m_secondary_start_label->setText("X frequency (Hz)");
+        set_field_hidden(m_secondary_start_label, m_secondary_start_value, false);
+        set_field_hidden(m_secondary_end_label, m_secondary_end_value, true);
+        m_shaping_value_label->setText("Y frequency (Hz)");
+        set_field_hidden(m_shaping_value_label, m_shaping_value,
+                         defaults.input_shaping_single_axis);
+        shaping_value = defaults.auxiliary_end;
+        if (defaults.input_shaping_single_axis)
+            shaping_value = secondary_start;
+        if (!defaults.shaper_types.empty()) {
+            set_field_hidden(m_shaper_type_label, m_shaper_type, false);
+            fill_combo(*m_shaper_type, defaults.shaper_types, defaults.shaper_type);
+        }
         m_description->setText(
-            "Slices the ringing tower at " + format_number(defaults.auxiliary_start) +
-            " Hz while sweeping the input-shaping damping ratio.");
+            defaults.input_shaping_single_axis
+                ? "Slices the ringing tower at one frequency shared by both axes while sweeping the input-shaping damping ratio."
+                : "Slices the ringing tower at independent X and Y frequencies while sweeping the input-shaping damping ratio.");
         break;
     default: break;
     }
     m_start_value->setText(format_number(start));
     m_end_value->setText(format_number(end));
     m_step_value->setText(format_number(step));
+    m_secondary_start_value->setText(format_number(secondary_start));
+    m_secondary_end_value->setText(format_number(secondary_end));
+    m_shaping_value->setText(format_number(shaping_value));
 }
 
 void CalibrationPanel::generate()
@@ -9575,6 +9635,9 @@ void CalibrationPanel::generate()
     double minimum = 0.0;
     double maximum = 1000.0;
     double minimum_step = 0.0001;
+    double secondary_start = 0.0;
+    double secondary_end = 0.0;
+    double shaping_value = 0.0;
     std::vector<double> accelerations;
     std::vector<double> speeds;
     switch (mode) {
@@ -9638,7 +9701,21 @@ void CalibrationPanel::generate()
     case CalibrationKind::input_shaping_frequency:
         if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.0, 500.0, start) ||
             !parse_decimal_in_range(m_end_value->text().toUTF8(), 0.0, 500.0, end)) {
-            m_status->setText("Use input-shaping frequencies from 0 to 500 Hz.");
+            m_status->setText("Use X-axis input-shaping frequencies from 0 to 500 Hz.");
+            return;
+        }
+        if (m_secondary_start_value->isHidden()) {
+            secondary_start = start;
+            secondary_end = end;
+        } else if (!parse_decimal_in_range(m_secondary_start_value->text().toUTF8(), 0.0, 500.0,
+                                           secondary_start) ||
+                   !parse_decimal_in_range(m_secondary_end_value->text().toUTF8(), 0.0, 500.0,
+                                           secondary_end)) {
+            m_status->setText("Use Y-axis input-shaping frequencies from 0 to 500 Hz.");
+            return;
+        }
+        if (!parse_decimal_in_range(m_shaping_value->text().toUTF8(), 0.0, 1.0, shaping_value)) {
+            m_status->setText("Use an input-shaping damping ratio from 0 to 1.");
             return;
         }
         step = 1.0;
@@ -9647,6 +9724,18 @@ void CalibrationPanel::generate()
         if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.0, 1.0, start) ||
             !parse_decimal_in_range(m_end_value->text().toUTF8(), 0.0, 1.0, end)) {
             m_status->setText("Use input-shaping damping values from 0 to 1.");
+            return;
+        }
+        if (!parse_decimal_in_range(m_secondary_start_value->text().toUTF8(), 0.0, 500.0,
+                                    secondary_start)) {
+            m_status->setText("Use an X-axis input-shaping frequency from 0 to 500 Hz.");
+            return;
+        }
+        if (m_shaping_value->isHidden()) {
+            shaping_value = secondary_start;
+        } else if (!parse_decimal_in_range(m_shaping_value->text().toUTF8(), 0.0, 500.0,
+                                           shaping_value)) {
+            m_status->setText("Use a Y-axis input-shaping frequency from 0 to 500 Hz.");
             return;
         }
         step = 1.0;
@@ -9689,6 +9778,19 @@ void CalibrationPanel::generate()
         request.params.flow_linear = method >= 2;
         request.params.flow_pass = method == 1 || method == 3 ? 2 : 1;
         request.params.flow_monotonic = m_flow_pattern != nullptr && m_flow_pattern->currentIndex() == 1;
+    } else if (mode == CalibrationKind::input_shaping_frequency) {
+        request.params.start = start;
+        request.params.end = end;
+        request.params.auxiliary_start = secondary_start;
+        request.params.auxiliary_end = secondary_end;
+        request.params.input_shaping_damping = shaping_value;
+        request.params.step = step;
+    } else if (mode == CalibrationKind::input_shaping_damping) {
+        request.params.start = start;
+        request.params.end = end;
+        request.params.auxiliary_start = secondary_start;
+        request.params.auxiliary_end = shaping_value;
+        request.params.step = step;
     } else {
         request.params.start = start;
         request.params.end = end;
@@ -9698,9 +9800,19 @@ void CalibrationPanel::generate()
             request.params.speeds = std::move(speeds);
         }
     }
+    if (mode == CalibrationKind::input_shaping_frequency ||
+        mode == CalibrationKind::input_shaping_damping) {
+        request.params.shaper_type.clear();
+        const int shaper_index = m_shaper_type == nullptr ? -1 : m_shaper_type->currentIndex();
+        if (shaper_index >= 0 &&
+            static_cast<std::size_t>(shaper_index) < request.params.shaper_types.size())
+            request.params.shaper_type = request.params.shaper_types[static_cast<std::size_t>(shaper_index)];
+    }
     request.params.filament_id = filament_index;
     request.params.extruder_id = static_cast<int>(extruder_map[filament_index]) - 1;
     request.params.nozzle_based_resize = m_resize && m_resize->isChecked();
+    request.params.print_numbers = m_print_numbers && m_print_numbers->isChecked();
+    request.params.vfa_auto_adjust = m_vfa_auto_adjust && m_vfa_auto_adjust->isChecked();
     request.profiles = profiles;
     switch (mode) {
     case CalibrationKind::temperature_tower: request.display_name = "temperature-tower.gcode"; break;

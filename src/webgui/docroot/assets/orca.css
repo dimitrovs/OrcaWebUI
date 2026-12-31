@@ -2922,6 +2922,10 @@ input {
     gap: 10px;
 }
 
+.calibration-fields.calibration-fields-two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .calibration-field {
     display: grid;
     min-width: 0;
@@ -3223,6 +3227,10 @@ input {
     }
 
     .calibration-fields {
+        grid-template-columns: 1fr;
+    }
+
+    .calibration-fields.calibration-fields-two {
         grid-template-columns: 1fr;
     }
 

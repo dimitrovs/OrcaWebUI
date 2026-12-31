@@ -30,6 +30,10 @@
 #include <utility>
 #include <vector>
 
+namespace Slic3r {
+std::vector<std::string> get_shaper_type_values_for_flavor(GCodeFlavor flavor);
+}
+
 namespace orca::web {
 
 bool CalibrationJob::available()
@@ -79,8 +83,9 @@ bool calibration_default_params(const ProfileSelection& profiles, CalibrationKin
     if (mode == Slic3r::CalibMode::Calib_Input_shaping_freq) {
         params.start = defaults.freqStartX;
         params.end = defaults.freqEndX;
-        params.auxiliary_start = defaults.start;
-        params.auxiliary_end = 0.0;
+        params.auxiliary_start = defaults.freqStartY;
+        params.auxiliary_end = defaults.freqEndY;
+        params.input_shaping_damping = defaults.start;
     } else if (mode == Slic3r::CalibMode::Calib_Input_shaping_damp) {
         params.start = defaults.start;
         params.end = defaults.end;
@@ -91,8 +96,11 @@ bool calibration_default_params(const ProfileSelection& profiles, CalibrationKin
     const Slic3r::GCodeFlavor flavor = flavor_option == nullptr ? Slic3r::GCodeFlavor::gcfMarlinLegacy
                                                                  : flavor_option->value;
     if (mode == Slic3r::CalibMode::Calib_Input_shaping_freq ||
-        mode == Slic3r::CalibMode::Calib_Input_shaping_damp)
-        params.shaper_type = flavor == Slic3r::GCodeFlavor::gcfMarlinFirmware ? "ZV" : "Default";
+        mode == Slic3r::CalibMode::Calib_Input_shaping_damp) {
+        params.shaper_types = Slic3r::get_shaper_type_values_for_flavor(flavor);
+        params.shaper_type = params.shaper_types.empty() ? std::string{} : params.shaper_types.front();
+        params.input_shaping_single_axis = flavor == Slic3r::GCodeFlavor::gcfRepRapFirmware;
+    }
     return true;
 }
 
@@ -1132,14 +1140,15 @@ SliceResult run_calibration(const CalibrationRequest& request,
     params.pattern = request.params.flow_monotonic ? Slic3r::InfillPattern::ipMonotonic
                                                     : Slic3r::InfillPattern::ipArchimedeanChords;
     if (request.params.kind == CalibrationKind::input_shaping_frequency) {
-        params.freqStartX = params.freqStartY = request.params.start;
-        params.freqEndX = params.freqEndY = request.params.end;
-        params.start = request.params.auxiliary_start;
+        params.freqStartX = request.params.start;
+        params.freqEndX = request.params.end;
+        params.freqStartY = request.params.auxiliary_start;
+        params.freqEndY = request.params.auxiliary_end;
+        params.start = request.params.input_shaping_damping;
         params.end = 0.0;
     } else if (request.params.kind == CalibrationKind::input_shaping_damping) {
         params.freqStartX = request.params.auxiliary_start;
-        params.freqStartY = request.params.auxiliary_end > 0.0 ? request.params.auxiliary_end
-                                                               : request.params.auxiliary_start;
+        params.freqStartY = request.params.auxiliary_end;
     }
     switch (params.mode) {
     case Slic3r::CalibMode::Calib_Temp_Tower:
@@ -1164,6 +1173,22 @@ SliceResult run_calibration(const CalibrationRequest& request,
         if (!profile_error.empty() || config.empty())
             return failure(profile_error.empty() ? "The selected project profiles could not be resolved." : profile_error);
 
+        if (params.mode == Slic3r::CalibMode::Calib_Input_shaping_freq ||
+            params.mode == Slic3r::CalibMode::Calib_Input_shaping_damp) {
+            const auto* flavor = config.option<Slic3r::ConfigOptionEnum<Slic3r::GCodeFlavor>>("gcode_flavor");
+            const std::vector<std::string> supported = Slic3r::get_shaper_type_values_for_flavor(
+                flavor == nullptr ? Slic3r::GCodeFlavor::gcfMarlinLegacy : flavor->value);
+            if (supported.empty()) {
+                if (!params.shaper_type.empty())
+                    return failure("Input shaping is unavailable for the selected firmware flavor.");
+            } else {
+                if (params.shaper_type.empty())
+                    params.shaper_type = supported.front();
+                if (std::find(supported.begin(), supported.end(), params.shaper_type) == supported.end())
+                    return failure("Select an input shaper type supported by the selected firmware flavor.");
+            }
+        }
+
         if (params.mode == Slic3r::CalibMode::Calib_Temp_Tower) {
             params.start = Slic3r::round_calib_temp(params.start);
             params.end = Slic3r::round_calib_temp(params.end);
@@ -1171,6 +1196,25 @@ SliceResult run_calibration(const CalibrationRequest& request,
         if (const Slic3r::CalibParamsError error = Slic3r::check_calib_params(params, config);
             error != Slic3r::CalibParamsError::None)
             return failure(parameter_error_message(error, params.mode));
+
+        if (params.mode == Slic3r::CalibMode::Calib_VFA_Tower) {
+            Slic3r::DynamicPrintConfig filament_fit_config;
+            filament_fit_config.set_key_value(
+                "filament_max_volumetric_speed",
+                new Slic3r::ConfigOptionFloats{
+                    config_float_at(config, "filament_max_volumetric_speed", params.filament_id)});
+            const std::vector<double> candidates =
+                vfa_candidate_layer_heights_for_selection(request.profiles, params.extruder_id);
+            const Slic3r::VfaSpeedFit fit = Slic3r::fit_vfa_speed(
+                params, config, config, filament_fit_config,
+                request.params.vfa_auto_adjust, candidates);
+            if (fit.kind == Slic3r::VfaSpeedFit::ReducedLayerHeight) {
+                params.vfa_layer_height = fit.layer_height;
+            } else if (fit.kind == Slic3r::VfaSpeedFit::LoweredEnd) {
+                params.end = fit.end;
+                params.vfa_layer_height = fit.layer_height;
+            }
+        }
 
         const std::vector<std::string> selected = selected_filaments(request.profiles);
         if (params.filament_id < 0 || static_cast<std::size_t>(params.filament_id) >= selected.size())

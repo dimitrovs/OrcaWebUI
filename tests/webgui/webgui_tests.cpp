@@ -38,6 +38,7 @@
 #include "engine/ModelArrangeJob.hpp"
 #include "engine/ModelReplaceJob.hpp"
 #include "engine/CalibrationJob.hpp"
+#include "engine/ProfileBundleInternal.hpp"
 #ifdef ORCA_WEBGUI_HAS_LIBSLIC3R
 #include "engine/ToolpathPreview.hpp"
 #include <libslic3r/GCode/GCodeProcessor.hpp>
@@ -528,6 +529,37 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
     const orca::web::ProfileSelection profiles = orca::web::default_profile_selection(catalog);
     TemporaryDirectory temporary;
 
+    orca::web::CalibrationParameters pressure_advance_defaults;
+    REQUIRE(orca::web::calibration_default_params(
+        profiles, orca::web::CalibrationKind::pressure_advance_line, pressure_advance_defaults));
+    CHECK(pressure_advance_defaults.print_numbers);
+
+    orca::web::CalibrationParameters klipper_shaping;
+    REQUIRE(orca::web::calibration_default_params(
+        profiles, orca::web::CalibrationKind::input_shaping_frequency, klipper_shaping));
+    CHECK(klipper_shaping.shaper_types == std::vector<std::string>{
+        "Default", "MZV", "ZV", "ZVD", "EI", "2HUMP_EI", "3HUMP_EI"});
+    CHECK(klipper_shaping.shaper_type == "Default");
+    CHECK_THAT(klipper_shaping.auxiliary_start, Catch::Matchers::WithinAbs(15.0, 1e-9));
+    CHECK_THAT(klipper_shaping.auxiliary_end, Catch::Matchers::WithinAbs(110.0, 1e-9));
+    CHECK_THAT(klipper_shaping.input_shaping_damping, Catch::Matchers::WithinAbs(0.15, 1e-9));
+
+    const auto& reprap_catalog = orca::web::load_profile_catalog("SeeMeCNC");
+    REQUIRE(reprap_catalog.available());
+    const orca::web::ProfileSelection reprap_profiles =
+        orca::web::default_profile_selection(reprap_catalog);
+    orca::web::CalibrationParameters reprap_shaping;
+    REQUIRE(orca::web::calibration_default_params(
+        reprap_profiles, orca::web::CalibrationKind::input_shaping_frequency, reprap_shaping));
+    CHECK(reprap_shaping.input_shaping_single_axis);
+    CHECK(reprap_shaping.shaper_types == std::vector<std::string>{
+        "Default", "MZV", "ZV", "ZVD", "ZVDD", "ZVDDD", "EI2", "EI3", "DAA"});
+
+    const std::vector<double> vfa_layers =
+        orca::web::detail::vfa_candidate_layer_heights_for_selection(profiles, 0);
+    CHECK_FALSE(vfa_layers.empty());
+    CHECK(std::find(vfa_layers.begin(), vfa_layers.end(), 0.2) != vfa_layers.end());
+
     const auto generate = [&](orca::web::CalibrationKind kind, const char* name,
                               std::function<void(orca::web::CalibrationRequest&)> configure = {}) {
         orca::web::CalibrationJob job;
@@ -567,7 +599,13 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
     CHECK(temperature_gcode.find("M104 S230") != std::string::npos);
     CHECK(temperature_gcode.find("M104 S190") != std::string::npos);
     generate(orca::web::CalibrationKind::max_volumetric_speed, "max-flow");
-    generate(orca::web::CalibrationKind::pressure_advance_line, "pressure-advance");
+    const orca::web::SliceResult pressure_advance_numbered =
+        generate(orca::web::CalibrationKind::pressure_advance_line, "pressure-advance-numbered");
+    const orca::web::SliceResult pressure_advance_unlabeled =
+        generate(orca::web::CalibrationKind::pressure_advance_line, "pressure-advance-unlabeled",
+                 [](orca::web::CalibrationRequest& request) { request.params.print_numbers = false; });
+    CHECK(std::filesystem::file_size(pressure_advance_numbered.gcode_path) >
+          std::filesystem::file_size(pressure_advance_unlabeled.gcode_path));
     const orca::web::SliceResult pressure_advance_tower =
         generate(orca::web::CalibrationKind::pressure_advance_tower, "pressure-advance-tower");
     const std::string pressure_advance_tower_gcode = read_text(pressure_advance_tower.gcode_path);
@@ -606,10 +644,44 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
         generate(orca::web::CalibrationKind::retraction_tower, "retraction");
     const std::string retraction_gcode = read_text(retraction.gcode_path);
     CHECK(retraction_gcode.find("; Calib_Retraction_tower:") != std::string::npos);
-    generate(orca::web::CalibrationKind::vfa_tower, "vfa");
+    const orca::web::SliceResult vfa_auto =
+        generate(orca::web::CalibrationKind::vfa_tower, "vfa-auto");
+    const orca::web::SliceResult vfa_manual = generate(
+        orca::web::CalibrationKind::vfa_tower, "vfa-manual",
+        [](orca::web::CalibrationRequest& request) { request.params.vfa_auto_adjust = false; });
+    CHECK(read_text(vfa_auto.gcode_path).find(";Z:0.16\n") != std::string::npos);
+    CHECK(read_text(vfa_manual.gcode_path).find(";Z:0.2\n") != std::string::npos);
     generate(orca::web::CalibrationKind::cornering, "cornering");
-    generate(orca::web::CalibrationKind::input_shaping_frequency, "input-shaping-frequency");
-    generate(orca::web::CalibrationKind::input_shaping_damping, "input-shaping-damping");
+    const orca::web::SliceResult shaping_frequency = generate(
+        orca::web::CalibrationKind::input_shaping_frequency, "input-shaping-frequency",
+        [](orca::web::CalibrationRequest& request) {
+            request.params.start = 18.0;
+            request.params.end = 92.0;
+            request.params.auxiliary_start = 22.0;
+            request.params.auxiliary_end = 96.0;
+            request.params.input_shaping_damping = 0.2;
+            if (std::find(request.params.shaper_types.begin(), request.params.shaper_types.end(),
+                          "2HUMP_EI") != request.params.shaper_types.end())
+                request.params.shaper_type = "2HUMP_EI";
+            else if (!request.params.shaper_types.empty())
+                request.params.shaper_type = request.params.shaper_types.front();
+        });
+    const std::string shaping_frequency_gcode = read_text(shaping_frequency.gcode_path);
+    CHECK(shaping_frequency_gcode.find("; Override input shaping") != std::string::npos);
+    if (std::find(klipper_shaping.shaper_types.begin(), klipper_shaping.shaper_types.end(), "2HUMP_EI") !=
+        klipper_shaping.shaper_types.end())
+        CHECK(shaping_frequency_gcode.find("SHAPER_TYPE=2HUMP_EI") != std::string::npos);
+    const orca::web::SliceResult shaping_damping = generate(
+        orca::web::CalibrationKind::input_shaping_damping, "input-shaping-damping",
+        [](orca::web::CalibrationRequest& request) {
+            request.params.start = 0.05;
+            request.params.end = 0.35;
+            request.params.auxiliary_start = 35.0;
+            request.params.auxiliary_end = 40.0;
+            if (!request.params.shaper_types.empty())
+                request.params.shaper_type = request.params.shaper_types.front();
+        });
+    CHECK(read_text(shaping_damping.gcode_path).find("; Override input shaping") != std::string::npos);
 
     orca::web::CalibrationJob invalid_job;
     std::promise<orca::web::SliceResult> invalid_completed;
@@ -650,6 +722,26 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
     CHECK_FALSE(invalid_pattern_result.success);
     CHECK(invalid_pattern_result.error.find("acceleration") != std::string::npos);
     CHECK_FALSE(std::filesystem::exists(temporary.path / "invalid-pattern.gcode"));
+
+    orca::web::CalibrationJob invalid_shaper_job;
+    std::promise<orca::web::SliceResult> invalid_shaper_completed;
+    auto invalid_shaper_future = invalid_shaper_completed.get_future();
+    orca::web::CalibrationRequest invalid_shaper_request;
+    REQUIRE(orca::web::calibration_default_params(
+        profiles, orca::web::CalibrationKind::input_shaping_frequency,
+        invalid_shaper_request.params));
+    invalid_shaper_request.params.shaper_type = "unsupported";
+    invalid_shaper_request.profiles = profiles;
+    invalid_shaper_request.gcode_path = temporary.path / "invalid-shaper.gcode";
+    REQUIRE(invalid_shaper_job.start(
+        std::move(invalid_shaper_request), {}, [&](orca::web::SliceResult result) {
+            invalid_shaper_completed.set_value(std::move(result));
+        }));
+    REQUIRE(invalid_shaper_future.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    const orca::web::SliceResult invalid_shaper_result = invalid_shaper_future.get();
+    CHECK_FALSE(invalid_shaper_result.success);
+    CHECK(invalid_shaper_result.error.find("shaper") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(temporary.path / "invalid-shaper.gcode"));
 }
 #endif
 

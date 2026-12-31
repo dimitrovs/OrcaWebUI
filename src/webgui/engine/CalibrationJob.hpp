@@ -37,9 +37,13 @@ struct CalibrationParameters
     double          step{0.1};
     double          auxiliary_start{0.0};
     double          auxiliary_end{0.0};
+    double          input_shaping_damping{0.15};
     std::string     shaper_type;
+    std::vector<std::string> shaper_types;
     bool            print_numbers{false};
     bool            nozzle_based_resize{true};
+    bool            input_shaping_single_axis{false};
+    bool            vfa_auto_adjust{true};
     std::vector<double> accelerations;
     std::vector<double> speeds;
     bool            flow_linear{true};

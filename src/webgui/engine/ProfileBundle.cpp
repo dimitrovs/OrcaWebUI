@@ -4,6 +4,7 @@
 #include "model/PrintOverrides.hpp"
 
 #include <libslic3r/PresetBundle.hpp>
+#include <libslic3r/calib.hpp>
 
 #include <algorithm>
 #include <cstdlib>
@@ -555,6 +556,23 @@ Slic3r::DynamicPrintConfig profile_config(const ProfileSelection& selection, std
         return config;
     } catch (const std::exception& exception) {
         error = exception.what();
+        return {};
+    }
+}
+
+std::vector<double> vfa_candidate_layer_heights_for_selection(const ProfileSelection& selection,
+                                                              int extruder_id)
+{
+    try {
+        Slic3r::PresetBundle bundle;
+        load_vendor_family(profiles_directory(), selection.vendor, bundle);
+        bundle.printers.select_preset_by_name(selection.printer, true);
+        const Slic3r::Preset& printer = bundle.printers.get_edited_preset();
+        if (!selectable_fff_printer(printer) || printer.name != selection.printer)
+            return {};
+        bundle.update_compatible(Slic3r::PresetSelectCompatibleType::Never);
+        return Slic3r::vfa_candidate_layer_heights(bundle.prints, printer.config, extruder_id);
+    } catch (const std::exception&) {
         return {};
     }
 }

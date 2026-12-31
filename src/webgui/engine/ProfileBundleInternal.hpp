@@ -18,6 +18,8 @@ std::vector<std::string> available_profile_vendors();
 // Resolves a printer, process and filament against the same bundled Custom
 // family used to produce the catalog. Returns nullptr on a stale selection.
 Slic3r::DynamicPrintConfig profile_config(const ProfileSelection& selection, std::string& error);
+std::vector<double> vfa_candidate_layer_heights_for_selection(const ProfileSelection& selection,
+                                                              int extruder_id);
 void apply_plate_settings(Slic3r::DynamicPrintConfig& config, const PlateSettings& settings);
 std::vector<NativeSettingDefinition> read_native_setting_definitions(const ProfileSelection& selection);
 std::vector<NativeSettingDefinition> read_model_setting_definitions(const ProfileSelection& selection,

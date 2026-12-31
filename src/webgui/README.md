@@ -77,6 +77,11 @@ OrcaSlicer's own G-code calibration injection produces each test. Generation
 runs on a cancellable background worker. The resulting G-code is stored in the
 browser session and can be downloaded, opened immediately in the Wt toolpath
 Preview, or handed to the server-backed Device panel for upload.
+Input-shaping tests expose independent X/Y frequencies where the firmware
+supports them, damping, and the same firmware-specific shaper list as the
+desktop dialogs. VFA tests expose nozzle scaling and optional automatic speed
+fitting against compatible process layer heights and the selected filament's
+volumetric limit through libslic3r's native `fit_vfa_speed()` rules.
 
 When configured as part of the full OrcaSlicer build, the web target links
 `libslic3r` and slices uploaded models in a background job. The Preview panel
