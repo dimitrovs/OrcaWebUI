@@ -366,8 +366,10 @@ while the web project sidecar upgrades to `OWM11` and keeps `OWM8` through
 first-layer contour is not implemented in the web tool yet.
 
 The viewport also offers a **Paint facets** tool for the single selected model.
-In Fill connected region mode, a click on a visible model part performs an OrcaSlicer
-`TriangleSelector` connected-region fill and persists the native facet state for
+Smart fill performs an OrcaSlicer `TriangleSelector` connected fill bounded by
+the chosen facet-angle threshold. Planar fill uses the upstream coplanar
+selection, with an offset from the clicked plane and an optional connection
+restriction, and persists the native facet state for
 support enforcers/blockers, seam enforcers/blockers, fuzzy skin or a numbered
 filament slot. Erase actions paint the native `NONE` state. The preview worker
 emits separate paint overlay ranges for every annotation, so support, seam,
@@ -375,12 +377,13 @@ fuzzy-skin and filament paint remain visible after the native 3MF reloads. Each
 modified paint state is written with `store_bbs_3mf` as one undoable derived
 model replacement and feeds preview, slicing, export and project archives. The
 single-volume BBS 3MF loader now also restores fuzzy-skin and painted-modifier
-facets. The Paint tool supports connected-region fill and 0.4–8 mm spherical
+facets. The Paint tool supports smart fill, planar fill and 0.4–8 mm spherical
 brush strokes; a drag samples rays every few screen pixels and commits one
-native 3MF replacement. Fill-angle and overhang-only filtering with an
-adjustable threshold are available for both fill and brush operations. Gap
-fill, capsule stroke interpolation and section-clipped painting are not yet
-exposed in Wt.
+native 3MF replacement. Consecutive brush samples use the upstream capsule
+cursor, so the stroke interpolates between samples instead of leaving separate
+circular paint patches. Fill-angle, planar offset, connection and overhang-only
+filters with an adjustable threshold are available across the paint operations.
+Gap fill and section-clipped painting are not yet exposed in Wt.
 Painted fuzzy skin and support facets still follow the selected profile's
 `fuzzy_skin` and support-generation settings when slicing.
 

@@ -15,6 +15,7 @@ enum class ModelPaintKind : std::uint8_t
 enum class ModelPaintMode : std::uint8_t
 {
     fill,
+    planar_fill,
     brush,
 };
 

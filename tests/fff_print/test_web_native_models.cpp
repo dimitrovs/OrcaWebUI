@@ -15,6 +15,7 @@
 
 #include <libslic3r/Format/STL.hpp>
 #include <libslic3r/Model.hpp>
+#include <libslic3r/TextureDisplacement.hpp>
 #include <libslic3r/TriangleMesh.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -427,6 +428,211 @@ TEST_CASE("Native brush painting applies a stroke across a real model", "[WebGui
     CHECK_FALSE(painted_volume->supported_facets
                     .get_facets(*painted_volume, Slic3r::EnforcerBlockerType::ENFORCER)
                     .indices.empty());
+}
+
+TEST_CASE("Native capsule brush connects distant stroke samples", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelPaintJob::available());
+    TemporaryDirectory temporary;
+    Slic3r::TriangleMesh refined = Slic3r::Test::cube(40.0);
+    refined.its = Slic3r::subdivide_mesh_uniform(refined.its, 5.0f, 6);
+    const auto model_path = temporary.path / "capsule.stl";
+    REQUIRE(Slic3r::store_stl(model_path.string().c_str(), &refined, true));
+    const orca::web::ModelFile input = model_file(16, "capsule.stl", model_path);
+
+    Slic3r::Model native = load_native_model(input.stored_path);
+    REQUIRE(native.objects.size() == 1);
+    Slic3r::ModelObject* object = native.objects.front();
+    REQUIRE(object->volumes.size() == 1);
+    Slic3r::ModelVolume* volume = object->volumes.front();
+    const Slic3r::Transform3d world = object->instances.front()->get_matrix() * volume->get_matrix();
+
+    Slic3r::Vec3d minimum = volume->mesh().its.vertices.front().cast<double>();
+    Slic3r::Vec3d maximum = minimum;
+    for (const Slic3r::Vec3f& vertex : volume->mesh().its.vertices) {
+        minimum = minimum.cwiseMin(vertex.cast<double>());
+        maximum = maximum.cwiseMax(vertex.cast<double>());
+    }
+
+    struct TopTriangle
+    {
+        std::size_t index{0};
+        Slic3r::Vec3d centroid{0.0, 0.0, 0.0};
+    };
+    std::vector<TopTriangle> top_triangles;
+    for (std::size_t index = 0; index < volume->mesh().its.indices.size(); ++index) {
+        const auto& triangle = volume->mesh().its.indices[index];
+        const Slic3r::Vec3d first = volume->mesh().its.vertices[triangle[0]].cast<double>();
+        const Slic3r::Vec3d second = volume->mesh().its.vertices[triangle[1]].cast<double>();
+        const Slic3r::Vec3d third = volume->mesh().its.vertices[triangle[2]].cast<double>();
+        const Slic3r::Vec3d normal = (second - first).cross(third - first);
+        if (normal.norm() <= 0.0)
+            continue;
+        const Slic3r::Vec3d unit = normal.normalized();
+        const Slic3r::Vec3d centroid = (first + second + third) / 3.0;
+        if (unit.z() > 0.9 && centroid.z() > maximum.z() - 0.5)
+            top_triangles.push_back({index, centroid});
+    }
+    REQUIRE_FALSE(top_triangles.empty());
+
+    const auto nearest_top = [&](const Slic3r::Vec3d& target) {
+        return *std::min_element(top_triangles.begin(), top_triangles.end(),
+                                 [&](const TopTriangle& left, const TopTriangle& right) {
+                                     return (left.centroid - target).squaredNorm() <
+                                            (right.centroid - target).squaredNorm();
+                                 });
+    };
+    const double width = maximum.x() - minimum.x();
+    const double center_y = (minimum.y() + maximum.y()) * 0.5;
+    const TopTriangle first = nearest_top({minimum.x() + width * 0.125, center_y, maximum.z()});
+    const TopTriangle second = nearest_top({maximum.x() - width * 0.125, center_y, maximum.z()});
+    const Slic3r::Vec3d midpoint = (first.centroid + second.centroid) * 0.5;
+    constexpr float radius = 3.0f;
+    REQUIRE((first.centroid - second.centroid).norm() > 20.0);
+    REQUIRE((first.centroid - midpoint).norm() > 2.0 * radius);
+
+    orca::web::ModelPaintRequest request;
+    request.model_id = input.id;
+    request.kind = orca::web::ModelPaintKind::support;
+    request.mode = orca::web::ModelPaintMode::brush;
+    request.paint_state = 1;
+    request.brush_radius_mm = radius;
+    const Slic3r::Vec3d camera =
+        world * Slic3r::Vec3d((minimum.x() + maximum.x()) * 0.5, center_y, maximum.z() + 60.0);
+    for (const TopTriangle* endpoint : {&first, &second}) {
+        const Slic3r::Vec3d world_hit = world * endpoint->centroid;
+        request.samples.push_back({0, 0, 0, endpoint->index,
+                                   {world_hit.x(), world_hit.y(), world_hit.z()},
+                                   {camera.x(), camera.y(), camera.z()}});
+    }
+
+    orca::web::ModelPaintJob job;
+    const auto result = run_job<orca::web::ModelPaintResult>([&](auto complete) {
+        return job.start(input, request, temporary.path, "native-capsule", std::move(complete));
+    });
+    INFO(result.error);
+    REQUIRE(result.success);
+    REQUIRE(result.modified);
+    Slic3r::Model painted = load_native_model(result.path);
+    REQUIRE(painted.objects.size() == 1);
+    Slic3r::ModelVolume* painted_volume = painted.objects.front()->volumes.front();
+    const indexed_triangle_set facets =
+        painted_volume->supported_facets.get_facets(*painted_volume, Slic3r::EnforcerBlockerType::ENFORCER);
+    bool midpoint_painted = false;
+    for (const auto& triangle : facets.indices) {
+        const Slic3r::Vec3d centroid =
+            (facets.vertices[triangle[0]].cast<double>() + facets.vertices[triangle[1]].cast<double>() +
+             facets.vertices[triangle[2]].cast<double>()) /
+            3.0;
+        const Slic3r::Vec3d normal =
+            (facets.vertices[triangle[1]] - facets.vertices[triangle[0]]).cast<double>().cross(
+                (facets.vertices[triangle[2]] - facets.vertices[triangle[0]]).cast<double>());
+        if (normal.norm() <= 0.0 || normal.normalized().z() < 0.9 || centroid.z() < maximum.z() - 0.5)
+            continue;
+        if ((centroid.head<2>() - midpoint.head<2>()).norm() < 7.0) {
+            midpoint_painted = true;
+            break;
+        }
+    }
+    CHECK(midpoint_painted);
+}
+
+TEST_CASE("Native planar fill paints disconnected coplanar faces", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelPaintJob::available());
+    TemporaryDirectory temporary;
+    Slic3r::TriangleMesh combined = Slic3r::Test::cube(10.0);
+    Slic3r::TriangleMesh second_cube = Slic3r::Test::cube(10.0);
+    second_cube.translate({30.0f, 0.0f, 0.0f});
+    combined.merge(second_cube);
+    const auto model_path = temporary.path / "coplanar.stl";
+    REQUIRE(Slic3r::store_stl(model_path.string().c_str(), &combined, true));
+    const orca::web::ModelFile input = model_file(17, "coplanar.stl", model_path);
+
+    Slic3r::Model native = load_native_model(input.stored_path);
+    REQUIRE(native.objects.size() == 1);
+    Slic3r::ModelObject* object = native.objects.front();
+    REQUIRE(object->volumes.size() == 1);
+    Slic3r::ModelVolume* volume = object->volumes.front();
+    const Slic3r::Transform3d world = object->instances.front()->get_matrix() * volume->get_matrix();
+
+    Slic3r::Vec3d minimum = volume->mesh().its.vertices.front().cast<double>();
+    Slic3r::Vec3d maximum = minimum;
+    for (const Slic3r::Vec3f& vertex : volume->mesh().its.vertices) {
+        minimum = minimum.cwiseMin(vertex.cast<double>());
+        maximum = maximum.cwiseMax(vertex.cast<double>());
+    }
+    const double width = maximum.x() - minimum.x();
+
+    std::size_t first_top = volume->mesh().its.indices.size();
+    Slic3r::Vec3d first_hit{};
+    for (std::size_t index = 0; index < volume->mesh().its.indices.size(); ++index) {
+        const auto& triangle = volume->mesh().its.indices[index];
+        const Slic3r::Vec3d first = volume->mesh().its.vertices[triangle[0]].cast<double>();
+        const Slic3r::Vec3d second = volume->mesh().its.vertices[triangle[1]].cast<double>();
+        const Slic3r::Vec3d third = volume->mesh().its.vertices[triangle[2]].cast<double>();
+        const Slic3r::Vec3d normal = (second - first).cross(third - first);
+        const Slic3r::Vec3d centroid = (first + second + third) / 3.0;
+        if (normal.norm() > 0.0 && normal.normalized().z() > 0.9 &&
+            centroid.z() > maximum.z() - 0.5 && centroid.x() < minimum.x() + width * 0.25) {
+            first_top = index;
+            first_hit = world * centroid;
+            break;
+        }
+    }
+    REQUIRE(first_top < volume->mesh().its.indices.size());
+    const double second_cube_x = minimum.x() + width * 0.75;
+    const double top_z = maximum.z() - 0.5;
+
+    const auto paints_second_cube = [&](std::filesystem::path painted_path) {
+        Slic3r::Model painted = load_native_model(std::move(painted_path));
+        REQUIRE(painted.objects.size() == 1);
+        Slic3r::ModelVolume* painted_volume = painted.objects.front()->volumes.front();
+        const indexed_triangle_set facets =
+            painted_volume->supported_facets.get_facets(*painted_volume, Slic3r::EnforcerBlockerType::ENFORCER);
+        for (const auto& triangle : facets.indices) {
+            const Slic3r::Vec3d centroid =
+                (facets.vertices[triangle[0]].cast<double>() + facets.vertices[triangle[1]].cast<double>() +
+                 facets.vertices[triangle[2]].cast<double>()) /
+                3.0;
+            const Slic3r::Vec3d normal =
+                (facets.vertices[triangle[1]] - facets.vertices[triangle[0]]).cast<double>().cross(
+                    (facets.vertices[triangle[2]] - facets.vertices[triangle[0]]).cast<double>());
+            if (normal.norm() > 0.0 && normal.normalized().z() > 0.9 &&
+                centroid.x() > second_cube_x && centroid.z() > top_z)
+                return true;
+        }
+        return false;
+    };
+
+    orca::web::ModelPaintRequest request;
+    request.model_id = input.id;
+    request.kind = orca::web::ModelPaintKind::support;
+    request.mode = orca::web::ModelPaintMode::planar_fill;
+    request.paint_state = 1;
+    request.planar_fill_offset_mm = 0.0f;
+    request.triangle_index = first_top;
+    request.hit_position = {first_hit.x(), first_hit.y(), first_hit.z()};
+
+    request.planar_fill_connected = true;
+    orca::web::ModelPaintJob connected_job;
+    const auto connected = run_job<orca::web::ModelPaintResult>([&](auto complete) {
+        return connected_job.start(input, request, temporary.path, "planar-connected", std::move(complete));
+    });
+    INFO(connected.error);
+    REQUIRE(connected.success);
+    REQUIRE(connected.modified);
+    CHECK_FALSE(paints_second_cube(connected.path));
+
+    request.planar_fill_connected = false;
+    orca::web::ModelPaintJob planar_job;
+    const auto planar = run_job<orca::web::ModelPaintResult>([&](auto complete) {
+        return planar_job.start(input, request, temporary.path, "planar-all", std::move(complete));
+    });
+    INFO(planar.error);
+    REQUIRE(planar.success);
+    REQUIRE(planar.modified);
+    CHECK(paints_second_cube(planar.path));
 }
 
 TEST_CASE("Native overhang-only paint rejects top facets and paints bottom facets", "[WebGuiNativeModels]")

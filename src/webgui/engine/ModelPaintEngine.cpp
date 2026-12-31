@@ -15,6 +15,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -124,7 +125,8 @@ ModelPaintResult paint_model_facets(const ModelFile& input, const ModelPaintRequ
         return failure("The selected model no longer matches the paint request.");
     if (!valid_model_paint_kind(request.kind) || !valid_paint_state(request.kind, request.paint_state))
         return failure("The selected paint kind or state is invalid.");
-    if (request.mode != ModelPaintMode::fill && request.mode != ModelPaintMode::brush)
+    if (request.mode != ModelPaintMode::fill && request.mode != ModelPaintMode::planar_fill &&
+        request.mode != ModelPaintMode::brush)
         return failure("The selected paint mode is invalid.");
     const auto finite_point = [](const std::array<double, 3>& point) {
         return std::all_of(point.begin(), point.end(),
@@ -151,6 +153,10 @@ ModelPaintResult paint_model_facets(const ModelFile& input, const ModelPaintRequ
                                                 ? request.overhang_threshold_degrees
                                                 : 45.0f,
                                             0.0f, 90.0f);
+    const float planar_offset = std::clamp(std::isfinite(request.planar_fill_offset_mm)
+                                               ? request.planar_fill_offset_mm
+                                               : 0.0f,
+                                           0.0f, 10.0f);
     const float brush_radius = std::clamp(std::isfinite(request.brush_radius_mm)
                                               ? request.brush_radius_mm
                                               : 2.0f,
@@ -174,6 +180,13 @@ ModelPaintResult paint_model_facets(const ModelFile& input, const ModelPaintRequ
     };
     std::map<std::pair<std::size_t, std::size_t>, PaintPart> parts;
     const Slic3r::EnforcerBlockerType new_state = blocker_state(request.kind, request.paint_state);
+    struct PreviousBrushSample
+    {
+        std::pair<std::size_t, std::size_t> key;
+        Slic3r::Vec3f                       local_hit;
+        std::size_t                         triangle_index{0};
+    };
+    std::optional<PreviousBrushSample> previous_brush;
     for (const ModelPaintRequest::Sample& sample : samples) {
         if (!finite_point(sample.hit_position) ||
             (request.mode == ModelPaintMode::brush && !finite_point(sample.camera_position)))
@@ -231,6 +244,11 @@ ModelPaintResult paint_model_facets(const ModelFile& input, const ModelPaintRequ
                     Slic3r::TriangleSelector::ClippingPlane{}, fill_angle, true, true);
             }
             part.selector->seed_fill_apply_on_triangles(new_state);
+        } else if (request.mode == ModelPaintMode::planar_fill) {
+            part.selector->coplanar_paint_triangles(
+                static_cast<int>(sample.triangle_index), Slic3r::Transform3d(world_matrix.linear()),
+                Slic3r::TriangleSelector::ClippingPlane{}, planar_offset, request.planar_fill_connected,
+                request.overhang_only ? overhang_angle : 0.0f, Slic3r::Vec3f::UnitZ(), new_state);
         } else {
             const Slic3r::Vec3d local_camera =
                 inverse * Slic3r::Vec3d(sample.camera_position[0], sample.camera_position[1],
@@ -238,14 +256,27 @@ ModelPaintResult paint_model_facets(const ModelFile& input, const ModelPaintRequ
             if (!std::isfinite(local_camera.x()) || !std::isfinite(local_camera.y()) ||
                 !std::isfinite(local_camera.z()))
                 return failure("A paint brush camera position could not be converted into model space.");
-            auto cursor = Slic3r::TriangleSelector::SinglePointCursor::cursor_factory(
-                local_hit.cast<float>(), local_camera.cast<float>(), brush_radius,
-                Slic3r::TriangleSelector::CursorType::SPHERE, world_matrix,
-                Slic3r::TriangleSelector::ClippingPlane{});
-            part.selector->select_patch(static_cast<int>(sample.triangle_index), std::move(cursor), new_state,
+            const Slic3r::Vec3f local_hit_f = local_hit.cast<float>();
+            const bool connect_previous = previous_brush && previous_brush->key == key;
+            std::unique_ptr<Slic3r::TriangleSelector::Cursor> cursor;
+            std::size_t facet_start = sample.triangle_index;
+            if (connect_previous) {
+                cursor = Slic3r::TriangleSelector::DoublePointCursor::cursor_factory(
+                    previous_brush->local_hit, local_hit_f, local_camera.cast<float>(), brush_radius,
+                    Slic3r::TriangleSelector::CursorType::SPHERE, world_matrix,
+                    Slic3r::TriangleSelector::ClippingPlane{});
+                facet_start = previous_brush->triangle_index;
+            } else {
+                cursor = Slic3r::TriangleSelector::SinglePointCursor::cursor_factory(
+                    local_hit_f, local_camera.cast<float>(), brush_radius,
+                    Slic3r::TriangleSelector::CursorType::SPHERE, world_matrix,
+                    Slic3r::TriangleSelector::ClippingPlane{});
+            }
+            part.selector->select_patch(static_cast<int>(facet_start), std::move(cursor), new_state,
                                         Slic3r::Transform3d(world_matrix.linear()), true,
                                         request.overhang_only ? overhang_angle : 0.0f,
                                         Slic3r::Vec3f::UnitZ());
+            previous_brush = PreviousBrushSample{key, local_hit_f, sample.triangle_index};
         }
     }
 

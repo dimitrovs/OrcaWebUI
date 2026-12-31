@@ -3678,6 +3678,8 @@ void PreparePanel::start_model_preview()
         m_paint_tool_combo = nullptr;
         m_paint_radius = nullptr;
         m_paint_fill_angle = nullptr;
+        m_paint_planar_offset = nullptr;
+        m_paint_planar_connected_check = nullptr;
         m_paint_overhang_check = nullptr;
         m_paint_overhang_angle = nullptr;
         m_measurement_points.clear();
@@ -3718,6 +3720,8 @@ void PreparePanel::start_model_preview()
     m_paint_filament_slot = nullptr;
     m_paint_radius = nullptr;
     m_paint_fill_angle = nullptr;
+    m_paint_planar_offset = nullptr;
+    m_paint_planar_connected_check = nullptr;
     m_paint_overhang_check = nullptr;
     m_paint_overhang_angle = nullptr;
     m_measurement_points.clear();
@@ -3784,6 +3788,8 @@ void PreparePanel::finish_model_preview(ModelPreviewResult result)
     m_paint_filament_slot = nullptr;
     m_paint_radius = nullptr;
     m_paint_fill_angle = nullptr;
+    m_paint_planar_offset = nullptr;
+    m_paint_planar_connected_check = nullptr;
     m_paint_overhang_check = nullptr;
     m_paint_overhang_angle = nullptr;
     m_plate_host->removeStyleClass("has-model-viewport");
@@ -3821,6 +3827,8 @@ void PreparePanel::render_model_preview()
     m_paint_tool_combo = nullptr;
     m_paint_radius = nullptr;
     m_paint_fill_angle = nullptr;
+    m_paint_planar_offset = nullptr;
+    m_paint_planar_connected_check = nullptr;
     m_paint_overhang_check = nullptr;
     m_paint_overhang_angle = nullptr;
     m_plate_host->addStyleClass("has-model-viewport");
@@ -3897,7 +3905,7 @@ void PreparePanel::render_model_preview()
         m_viewport_tool = ModelViewport::ViewportTool::none;
     m_model_viewport->set_tool(m_viewport_tool);
     m_model_viewport->set_paint_brush(m_viewport_tool == ModelViewport::ViewportTool::paint &&
-                                      m_paint_tool_mode == 1);
+                                      m_paint_tool_mode == 2);
     m_model_viewport->set_measurement_points({});
     const auto height_bounds = preview_height_bounds(*m_model_preview_data);
     add_section_controls(*camera_controls, height_bounds.first, height_bounds.second, m_section_enabled,
@@ -4429,6 +4437,8 @@ void PreparePanel::render_paint_controls()
     m_paint_filament_slot = nullptr;
     m_paint_radius = nullptr;
     m_paint_fill_angle = nullptr;
+    m_paint_planar_offset = nullptr;
+    m_paint_planar_connected_check = nullptr;
     m_paint_overhang_check = nullptr;
     m_paint_overhang_angle = nullptr;
     if (m_viewport_tool != ModelViewport::ViewportTool::paint)
@@ -4476,17 +4486,22 @@ void PreparePanel::render_paint_controls()
     add_text(*tool_row, "Paint tool", "transform-label");
     m_paint_tool_combo = tool_row->addNew<Wt::WComboBox>();
     m_paint_tool_combo->addStyleClass("profile-combo paint-tool-combo");
-    m_paint_tool_combo->addItem("Fill connected region");
+    m_paint_tool_combo->addItem("Smart fill");
+    m_paint_tool_combo->addItem("Planar fill");
     m_paint_tool_combo->addItem("Brush stroke");
-    m_paint_tool_combo->setCurrentIndex(std::clamp(m_paint_tool_mode, 0, 1));
+    m_paint_tool_combo->setCurrentIndex(std::clamp(m_paint_tool_mode, 0, 2));
     m_paint_tool_combo->changed().connect([this]() {
-        m_paint_tool_mode = m_paint_tool_combo->currentIndex() == 1 ? 1 : 0;
+        m_paint_tool_mode = std::clamp(m_paint_tool_combo->currentIndex(), 0, 2);
         if (m_paint_radius)
-            m_paint_radius->setEnabled(m_paint_tool_mode == 1);
+            m_paint_radius->setEnabled(m_paint_tool_mode == 2);
         if (m_paint_fill_angle)
             m_paint_fill_angle->setEnabled(m_paint_tool_mode == 0);
+        if (m_paint_planar_offset)
+            m_paint_planar_offset->setEnabled(m_paint_tool_mode == 1);
+        if (m_paint_planar_connected_check)
+            m_paint_planar_connected_check->setEnabled(m_paint_tool_mode == 1);
         if (m_model_viewport)
-            m_model_viewport->set_paint_brush(m_paint_tool_mode == 1);
+            m_model_viewport->set_paint_brush(m_paint_tool_mode == 2);
     });
 
     auto* radius_row = add_container(*card, "paint-row");
@@ -4494,7 +4509,7 @@ void PreparePanel::render_paint_controls()
     m_paint_radius = radius_row->addNew<Wt::WLineEdit>(format_number(m_paint_brush_radius));
     m_paint_radius->addStyleClass("transform-input paint-brush-radius");
     m_paint_radius->setAttributeValue("aria-label", "Paint brush radius in millimeters");
-    m_paint_radius->setEnabled(m_paint_tool_mode == 1);
+    m_paint_radius->setEnabled(m_paint_tool_mode == 2);
     m_paint_radius->changed().connect([this]() {
         double radius = 0.0;
         if (!parse_decimal_in_range(m_paint_radius->text().toUTF8(), 0.4, 8.0, radius)) {
@@ -4509,7 +4524,7 @@ void PreparePanel::render_paint_controls()
     add_text(*fill_angle_row, "Fill angle (deg)", "transform-label");
     m_paint_fill_angle = fill_angle_row->addNew<Wt::WLineEdit>(format_number(m_paint_fill_angle_degrees));
     m_paint_fill_angle->addStyleClass("transform-input paint-fill-angle");
-    m_paint_fill_angle->setAttributeValue("aria-label", "Connected region maximum facet angle in degrees");
+    m_paint_fill_angle->setAttributeValue("aria-label", "Smart fill maximum facet angle in degrees");
     m_paint_fill_angle->setEnabled(m_paint_tool_mode == 0);
     m_paint_fill_angle->changed().connect([this]() {
         double angle = 0.0;
@@ -4519,6 +4534,33 @@ void PreparePanel::render_paint_controls()
             return;
         }
         m_paint_fill_angle_degrees = angle;
+    });
+
+    auto* planar_row = add_container(*card, "paint-row");
+    add_text(*planar_row, "Planar offset (mm)", "transform-label");
+    m_paint_planar_offset =
+        planar_row->addNew<Wt::WLineEdit>(format_number(m_paint_planar_offset_mm));
+    m_paint_planar_offset->addStyleClass("transform-input paint-planar-offset");
+    m_paint_planar_offset->setAttributeValue(
+        "aria-label", "Planar fill distance from the clicked plane in millimeters");
+    m_paint_planar_offset->setEnabled(m_paint_tool_mode == 1);
+    m_paint_planar_offset->changed().connect([this]() {
+        double offset = 0.0;
+        if (!parse_decimal_in_range(m_paint_planar_offset->text().toUTF8(), 0.0, 10.0, offset)) {
+            m_notify("Planar fill offset must be between 0 and 10 mm.", NoticeKind::error);
+            m_paint_planar_offset->setText(format_number(m_paint_planar_offset_mm));
+            return;
+        }
+        m_paint_planar_offset_mm = offset;
+    });
+
+    m_paint_planar_connected_check =
+        card->addNew<Wt::WCheckBox>("Planar fill stays connected to the clicked face");
+    m_paint_planar_connected_check->addStyleClass("travel-toggle paint-planar-connected");
+    m_paint_planar_connected_check->setChecked(m_paint_planar_connected);
+    m_paint_planar_connected_check->setEnabled(m_paint_tool_mode == 1);
+    m_paint_planar_connected_check->changed().connect([this]() {
+        m_paint_planar_connected = m_paint_planar_connected_check->isChecked();
     });
 
     auto* overhang_row = add_container(*card, "paint-row");
@@ -4622,10 +4664,10 @@ void PreparePanel::start_model_paint(const std::vector<ModelPickHit>& hits)
         paint_state = action_index == 0 ? 1 : action_index == 1 ? 2 : 0;
     }
 
-    int tool_mode = m_paint_tool_combo ? std::clamp(m_paint_tool_combo->currentIndex(), 0, 1) : m_paint_tool_mode;
+    int tool_mode = m_paint_tool_combo ? std::clamp(m_paint_tool_combo->currentIndex(), 0, 2) : m_paint_tool_mode;
     m_paint_tool_mode = tool_mode;
     double brush_radius = m_paint_brush_radius;
-    if (tool_mode == 1 && m_paint_radius &&
+    if (tool_mode == 2 && m_paint_radius &&
         !parse_decimal_in_range(m_paint_radius->text().toUTF8(), 0.4, 8.0, brush_radius)) {
         m_notify("Brush radius must be between 0.4 and 8 mm.", NoticeKind::error);
         return;
@@ -4637,6 +4679,17 @@ void PreparePanel::start_model_paint(const std::vector<ModelPickHit>& hits)
         return;
     }
     m_paint_fill_angle_degrees = fill_angle;
+    double planar_offset = m_paint_planar_offset_mm;
+    if (tool_mode == 1 && m_paint_planar_offset &&
+        !parse_decimal_in_range(m_paint_planar_offset->text().toUTF8(), 0.0, 10.0, planar_offset)) {
+        m_notify("Planar fill offset must be between 0 and 10 mm.", NoticeKind::error);
+        return;
+    }
+    m_paint_planar_offset_mm = planar_offset;
+    const bool planar_connected = m_paint_planar_connected_check
+                                      ? m_paint_planar_connected_check->isChecked()
+                                      : m_paint_planar_connected;
+    m_paint_planar_connected = planar_connected;
     const bool overhang_only = m_paint_overhang_check ? m_paint_overhang_check->isChecked()
                                                        : m_paint_overhang_only;
     m_paint_overhang_only = overhang_only;
@@ -4660,10 +4713,14 @@ void PreparePanel::start_model_paint(const std::vector<ModelPickHit>& hits)
 
     ModelPaintRequest request;
     request.model_id = hits.front().model_id;
-    request.mode = tool_mode == 1 ? ModelPaintMode::brush : ModelPaintMode::fill;
+    request.mode = tool_mode == 2 ? ModelPaintMode::brush
+                                  : (tool_mode == 1 ? ModelPaintMode::planar_fill
+                                                    : ModelPaintMode::fill);
     request.kind = m_paint_kind;
     request.paint_state = paint_state;
     request.fill_angle_degrees = static_cast<float>(std::clamp(fill_angle, 0.0, 90.0));
+    request.planar_fill_offset_mm = static_cast<float>(std::clamp(planar_offset, 0.0, 10.0));
+    request.planar_fill_connected = planar_connected;
     request.overhang_only = overhang_only;
     request.overhang_threshold_degrees = static_cast<float>(std::clamp(overhang_angle, 0.0, 90.0));
     request.brush_radius_mm = static_cast<float>(std::clamp(brush_radius, 0.4, 8.0));
@@ -4694,8 +4751,11 @@ void PreparePanel::start_model_paint(const std::vector<ModelPickHit>& hits)
     m_model_paint_input_fingerprint = m_store.slice_fingerprint(plate_id);
     m_model_paint_model_id = request.model_id;
     m_model_paint_running = true;
-    m_model_paint_status = request.mode == ModelPaintMode::brush ? "Painting the brush stroke..."
-                                                                 : "Painting the selected surface...";
+    m_model_paint_status =
+        request.mode == ModelPaintMode::brush
+            ? "Painting the brush stroke..."
+            : (request.mode == ModelPaintMode::planar_fill ? "Painting the selected plane..."
+                                                           : "Painting the selected surface...");
     m_model_paint_status_kind = NoticeKind::information;
 
     const std::string session_id = Wt::WApplication::instance()->sessionId();
@@ -4821,7 +4881,7 @@ void PreparePanel::update_model_view_selection()
         m_model_viewport->set_selection(m_selected_model_id, m_selected_model_ids);
         m_model_viewport->set_tool(m_viewport_tool);
         m_model_viewport->set_paint_brush(m_viewport_tool == ModelViewport::ViewportTool::paint &&
-                                          m_paint_tool_mode == 1);
+                                          m_paint_tool_mode == 2);
     }
     update_viewport_tool_buttons();
     render_brim_ear_controls();
@@ -4881,7 +4941,7 @@ void PreparePanel::toggle_viewport_tool(ModelViewport::ViewportTool tool)
         m_model_viewport->set_tool(m_viewport_tool);
     if (m_model_viewport)
         m_model_viewport->set_paint_brush(m_viewport_tool == ModelViewport::ViewportTool::paint &&
-                                          m_paint_tool_mode == 1);
+                                          m_paint_tool_mode == 2);
     if (was_measure && m_viewport_tool != ModelViewport::ViewportTool::measure)
         clear_measurements();
     update_viewport_tool_buttons();

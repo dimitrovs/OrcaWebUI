@@ -468,6 +468,8 @@ private:
     Wt::WLineEdit*               m_paint_filament_slot{nullptr};
     Wt::WLineEdit*               m_paint_radius{nullptr};
     Wt::WLineEdit*               m_paint_fill_angle{nullptr};
+    Wt::WLineEdit*               m_paint_planar_offset{nullptr};
+    Wt::WCheckBox*               m_paint_planar_connected_check{nullptr};
     Wt::WCheckBox*               m_paint_overhang_check{nullptr};
     Wt::WLineEdit*               m_paint_overhang_angle{nullptr};
     ModelPaintKind               m_paint_kind{ModelPaintKind::support};
@@ -476,6 +478,8 @@ private:
     int                          m_paint_tool_mode{0};
     double                       m_paint_brush_radius{2.0};
     double                       m_paint_fill_angle_degrees{30.0};
+    double                       m_paint_planar_offset_mm{0.0};
+    bool                         m_paint_planar_connected{false};
     bool                         m_paint_overhang_only{false};
     double                       m_paint_overhang_angle_degrees{45.0};
     double                       m_brim_ear_radius{4.0};
