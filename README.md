@@ -31,8 +31,8 @@ endorsement.
   operations through `libslic3r`.
 - Native OrcaSlicer printers, processes and filament profiles, including
   multi-filament mappings and per-object settings.
-- Native temperature, volumetric-speed, pressure-advance line/tower, flow-ratio
-  (coarse, fine and YOLO), retraction, VFA, cornering and input-shaping
+- Native temperature, volumetric-speed, pressure-advance line/tower/pattern,
+  flow-ratio (coarse, fine and YOLO), retraction, VFA, cornering and input-shaping
   calibration generation, with direct preview and printer handoff.
 - Server-side print-host integrations for FlashForge, including IFS material
   mapping and local API print options, plus other upstream print hosts.

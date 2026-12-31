@@ -667,6 +667,33 @@ bool parse_decimal_in_range(std::string_view text, double minimum, double maximu
            value >= minimum && value <= maximum;
 }
 
+bool parse_decimal_list(std::string_view text, double minimum, double maximum,
+                        std::size_t limit, std::vector<double>& output)
+{
+    output.clear();
+    text = trim_text(text);
+    if (text.empty())
+        return true;
+    for (std::size_t index = 0; index < text.size();) {
+        while (index < text.size() &&
+               (text[index] == ',' || std::isspace(static_cast<unsigned char>(text[index]))))
+            ++index;
+        if (index == text.size())
+            break;
+        const std::size_t begin = index;
+        while (index < text.size() && text[index] != ',' &&
+               !std::isspace(static_cast<unsigned char>(text[index])))
+            ++index;
+        if (output.size() >= limit)
+            return false;
+        double value = 0.0;
+        if (!parse_decimal_in_range(text.substr(begin, index - begin), minimum, maximum, value))
+            return false;
+        output.push_back(value);
+    }
+    return true;
+}
+
 bool parse_filament_order(std::string_view sequence, std::vector<std::uint32_t>& output, std::string& error)
 {
     output.clear();
@@ -9292,6 +9319,7 @@ CalibrationPanel::CalibrationPanel(ProjectSettings& settings, const SliceViewSta
     m_mode->addItem("Maximum volumetric speed");
     m_mode->addItem("Pressure advance (line)");
     m_mode->addItem("Pressure advance (tower)");
+    m_mode->addItem("Pressure advance (pattern)");
     m_mode->addItem("Flow ratio calibration");
     m_mode->addItem("Retraction tower");
     m_mode->addItem("VFA tower");
@@ -9321,6 +9349,10 @@ CalibrationPanel::CalibrationPanel(ProjectSettings& settings, const SliceViewSta
     add_field("Start", m_start_label, m_start_value);
     add_field("End", m_end_label, m_end_value);
     add_field("Step", m_step_label, m_step_value);
+    add_field("Accelerations (optional)", m_acceleration_label, m_acceleration_value);
+    m_acceleration_value->setPlaceholderText("Profile default; comma-separated");
+    add_field("Speeds (optional)", m_speed_label, m_speed_value);
+    m_speed_value->setPlaceholderText("Profile default; comma-separated");
     auto add_combo_field = [&](const char* initial_label, Wt::WText*& label,
                                Wt::WComboBox*& input) {
         auto* field = add_container(*fields, "calibration-field");
@@ -9383,12 +9415,13 @@ CalibrationKind CalibrationPanel::selected_mode() const
     case 1: return CalibrationKind::max_volumetric_speed;
     case 2: return CalibrationKind::pressure_advance_line;
     case 3: return CalibrationKind::pressure_advance_tower;
-    case 4: return CalibrationKind::flow_rate;
-    case 5: return CalibrationKind::retraction_tower;
-    case 6: return CalibrationKind::vfa_tower;
-    case 7: return CalibrationKind::cornering;
-    case 8: return CalibrationKind::input_shaping_frequency;
-    case 9: return CalibrationKind::input_shaping_damping;
+    case 4: return CalibrationKind::pressure_advance_pattern;
+    case 5: return CalibrationKind::flow_rate;
+    case 6: return CalibrationKind::retraction_tower;
+    case 7: return CalibrationKind::vfa_tower;
+    case 8: return CalibrationKind::cornering;
+    case 9: return CalibrationKind::input_shaping_frequency;
+    case 10: return CalibrationKind::input_shaping_damping;
     default: return CalibrationKind::temperature_tower;
     }
 }
@@ -9407,6 +9440,10 @@ void CalibrationPanel::refresh_mode_controls()
     m_end_value->setHidden(false);
     m_step_label->setHidden(false);
     m_step_value->setHidden(false);
+    m_acceleration_label->setHidden(true);
+    m_acceleration_value->setHidden(true);
+    m_speed_label->setHidden(true);
+    m_speed_value->setHidden(true);
     m_resize->setHidden(true);
     m_flow_method_label->setHidden(true);
     m_flow_method->setHidden(true);
@@ -9446,6 +9483,20 @@ void CalibrationPanel::refresh_mode_controls()
         m_step_value->enable();
         m_description->setText(
             "Slices OrcaSlicer's PA tower and steps the firmware pressure advance once per layer through libslic3r's native calibration path.");
+        break;
+    case CalibrationKind::pressure_advance_pattern:
+        m_start_label->setText("Start pressure advance");
+        m_end_label->setText("End pressure advance");
+        m_step_label->setText("Pressure advance step");
+        m_step_value->enable();
+        m_acceleration_label->setHidden(false);
+        m_acceleration_value->setHidden(false);
+        m_speed_label->setHidden(false);
+        m_speed_value->setHidden(false);
+        m_acceleration_value->setText("");
+        m_speed_value->setText("");
+        m_description->setText(
+            "Generates OrcaSlicer's native PA pattern handles and numbered G-code. Optional comma-separated speeds and accelerations create a batch; blank values use the selected process profile.");
         break;
     case CalibrationKind::flow_rate:
         m_start_label->setHidden(true);
@@ -9524,6 +9575,8 @@ void CalibrationPanel::generate()
     double minimum = 0.0;
     double maximum = 1000.0;
     double minimum_step = 0.0001;
+    std::vector<double> accelerations;
+    std::vector<double> speeds;
     switch (mode) {
     case CalibrationKind::temperature_tower:
         minimum = 155.0;
@@ -9548,6 +9601,7 @@ void CalibrationPanel::generate()
         break;
     case CalibrationKind::pressure_advance_line:
     case CalibrationKind::pressure_advance_tower:
+    case CalibrationKind::pressure_advance_pattern:
         if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.0, 10.0, start) ||
             !parse_decimal_in_range(m_end_value->text().toUTF8(), 0.0, 10.0, end) ||
             !parse_decimal_in_range(m_step_value->text().toUTF8(), minimum_step, 10.0, step)) {
@@ -9599,6 +9653,14 @@ void CalibrationPanel::generate()
         break;
     default: return;
     }
+    if (mode == CalibrationKind::pressure_advance_pattern &&
+        (!parse_decimal_list(m_acceleration_value->text().toUTF8(), 0.001, 1000000.0, 16,
+                             accelerations) ||
+         !parse_decimal_list(m_speed_value->text().toUTF8(), 0.001, 10000.0, 16, speeds))) {
+        m_status->setText(
+            "Enter optional comma-separated acceleration and speed lists containing up to 16 positive values.");
+        return;
+    }
 
     const ProfileSelection profiles = m_settings.snapshot();
     const std::vector<std::string> filaments = selected_filaments(profiles);
@@ -9631,6 +9693,10 @@ void CalibrationPanel::generate()
         request.params.start = start;
         request.params.end = end;
         request.params.step = step;
+        if (mode == CalibrationKind::pressure_advance_pattern) {
+            request.params.accelerations = std::move(accelerations);
+            request.params.speeds = std::move(speeds);
+        }
     }
     request.params.filament_id = filament_index;
     request.params.extruder_id = static_cast<int>(extruder_map[filament_index]) - 1;
@@ -9641,6 +9707,7 @@ void CalibrationPanel::generate()
     case CalibrationKind::max_volumetric_speed: request.display_name = "max-volumetric-speed.gcode"; break;
     case CalibrationKind::pressure_advance_line: request.display_name = "pressure-advance-lines.gcode"; break;
     case CalibrationKind::pressure_advance_tower: request.display_name = "pressure-advance-tower.gcode"; break;
+    case CalibrationKind::pressure_advance_pattern: request.display_name = "pressure-advance-pattern.gcode"; break;
     case CalibrationKind::flow_rate:
         request.display_name = request.params.flow_linear
                                    ? (request.params.flow_pass == 2 ? "flow-ratio-yolo-perfectionist.gcode"

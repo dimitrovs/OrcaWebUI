@@ -4,8 +4,10 @@
 #include "ProfileBundleInternal.hpp"
 #include "ToolpathPreview.hpp"
 
+#include <libslic3r/Arrange.hpp>
 #include <libslic3r/BoundingBox.hpp>
 #include <libslic3r/Config.hpp>
+#include <libslic3r/CustomGCode.hpp>
 #include <libslic3r/CutUtils.hpp>
 #include <libslic3r/Flow.hpp>
 #include <libslic3r/GCode/GCodeProcessor.hpp>
@@ -14,6 +16,7 @@
 #include <libslic3r/Point.hpp>
 #include <libslic3r/Print.hpp>
 #include <libslic3r/PrintConfig.hpp>
+#include <libslic3r/TriangleMesh.hpp>
 #include <libslic3r/calib.hpp>
 
 #include <algorithm>
@@ -41,6 +44,7 @@ Slic3r::CalibMode calibration_mode(CalibrationKind kind)
     case CalibrationKind::max_volumetric_speed: return Slic3r::CalibMode::Calib_Vol_speed_Tower;
     case CalibrationKind::pressure_advance_line: return Slic3r::CalibMode::Calib_PA_Line;
     case CalibrationKind::pressure_advance_tower: return Slic3r::CalibMode::Calib_PA_Tower;
+    case CalibrationKind::pressure_advance_pattern: return Slic3r::CalibMode::Calib_PA_Pattern;
     case CalibrationKind::flow_rate: return Slic3r::CalibMode::Calib_Flow_Rate;
     case CalibrationKind::retraction_tower: return Slic3r::CalibMode::Calib_Retraction_tower;
     case CalibrationKind::vfa_tower: return Slic3r::CalibMode::Calib_VFA_Tower;
@@ -558,6 +562,180 @@ void setup_pressure_advance_tower(Slic3r::Model& model, Slic3r::DynamicPrintConf
         return;
 }
 
+void setup_pressure_advance_pattern(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
+                                    const Slic3r::Calib_Params& params, bool is_bbl_machine,
+                                    std::string& error)
+{
+    std::vector<double> speeds = params.speeds;
+    std::vector<double> accelerations = params.accelerations;
+    const double nozzle = nozzle_diameter(config, params.extruder_id);
+
+    set_config_values<bool, Slic3r::ConfigOptionBoolsNullable>(
+        config, "filament_retract_when_changing_layer", false);
+    set_config_values<bool, Slic3r::ConfigOptionBoolsNullable>(config, "filament_wipe", false);
+    set_config_values<bool, Slic3r::ConfigOptionBools>(config, "wipe", false);
+    set_config_values<bool, Slic3r::ConfigOptionBools>(config, "retract_when_changing_layer", false);
+    config.set_key_value("resonance_avoidance", new Slic3r::ConfigOptionBool(false));
+
+    double acceleration = config.get_abs_value_at("outer_wall_acceleration", params.extruder_id);
+    if (acceleration == 0.0)
+        acceleration = config.get_abs_value_at("inner_wall_acceleration", params.extruder_id);
+    if (acceleration == 0.0)
+        acceleration = config.get_abs_value_at("default_acceleration", params.extruder_id);
+    if (accelerations.empty()) {
+        accelerations.assign({acceleration});
+    } else {
+        acceleration = *std::max_element(accelerations.begin(), accelerations.end());
+    }
+    set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(
+        config, "outer_wall_acceleration", acceleration);
+    config.set_key_value("print_sequence",
+                         new Slic3r::ConfigOptionEnum<Slic3r::PrintSequence>(Slic3r::PrintSequence::ByLayer));
+
+    if (!Slic3r::has_junction_deviation(config) &&
+        config.get_abs_value_at("default_jerk", params.extruder_id) > 0.0) {
+        double jerk = config.get_abs_value_at("outer_wall_jerk", params.extruder_id);
+        if (jerk == 0.0)
+            jerk = config.get_abs_value_at("inner_wall_jerk", params.extruder_id);
+        if (jerk == 0.0)
+            jerk = config.get_abs_value_at("default_jerk", params.extruder_id);
+        for (const char* key : {"default_jerk", "outer_wall_jerk", "inner_wall_jerk", "top_surface_jerk",
+                               "infill_jerk", "travel_jerk"})
+            set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(config, key, jerk);
+    }
+    if (Slic3r::has_junction_deviation(config))
+        set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(
+            config, "default_junction_deviation", 0.0);
+
+    const Slic3r::SuggestedConfigCalibPAPattern suggested;
+    for (const auto& option : suggested.floats_pairs)
+        set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(
+            config, option.first, option.second.front());
+    for (const auto& option : suggested.nozzle_ratio_pairs)
+        config.set_key_value(
+            option.first,
+            new Slic3r::ConfigOptionFloatOrPercent(nozzle * option.second / 100.0, false));
+    for (const auto& option : suggested.int_pairs)
+        config.set_key_value(option.first, new Slic3r::ConfigOptionInt(option.second));
+    config.set_key_value(suggested.brim_pair.first,
+                         new Slic3r::ConfigOptionEnum<Slic3r::BrimType>(suggested.brim_pair.second));
+    config.set_key_value("enable_wrapping_detection", new Slic3r::ConfigOptionBool(false));
+
+    if (speeds.empty()) {
+        const double line_width = config.get_abs_value("line_width", nozzle);
+        const double layer_height = config.get_abs_value("layer_height");
+        const double speed = Slic3r::CalibPressureAdvance::find_optimal_PA_speed(
+            config, line_width, layer_height, params.extruder_id, params.filament_id);
+        speeds.assign({speed});
+        set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(
+            config, "outer_wall_speed", speed);
+    } else if (speeds.size() == 1) {
+        set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(
+            config, "outer_wall_speed", speeds.front());
+    }
+
+    Slic3r::ModelObject* cube = model.add_object("Cube", "", Slic3r::make_cube(1.0, 1.0, 1.0));
+    if (cube == nullptr) {
+        error = "The pressure-advance pattern handle could not be created.";
+        return;
+    }
+    cube->add_instance();
+    cube->translate(-cube->raw_bounding_box().center());
+    cube->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(1));
+
+    Slic3r::CalibPressureAdvancePattern pattern(
+        params, config, is_bbl_machine, *cube, Slic3r::Vec3d::Zero());
+    const Slic3r::BoundingBoxf3 cube_bounds = cube->raw_bounding_box();
+    cube->scale((pattern.print_size_x() + 4.0) / cube_bounds.size().x(),
+                (pattern.print_size_y() + 4.0) / cube_bounds.size().y(),
+                pattern.max_layer_z() / cube_bounds.size().z());
+
+    Slic3r::arrangement::ArrangePolygons arranged;
+    const std::size_t test_count = speeds.size() * accelerations.size();
+    arranged.reserve(test_count);
+    Slic3r::arrangement::ArrangeParams arrange_params;
+    arrange_params.progressind = [](unsigned, const std::string&) {};
+    const Slic3r::Points bed_points = Slic3r::arrangement::get_shrink_bedpts(&config, arrange_params);
+    for (std::size_t index = 0; index < test_count; ++index) {
+        Slic3r::arrangement::ArrangePolygon polygon;
+        cube->instances.front()->get_arrange_polygon(&polygon);
+        polygon.bed_idx = 0;
+        arranged.emplace_back(std::move(polygon));
+    }
+    Slic3r::arrangement::arrange(arranged, bed_points, arrange_params);
+    for (const Slic3r::arrangement::ArrangePolygon& item : arranged) {
+        if (item.bed_idx != 0) {
+            error = "The pressure-advance pattern batch does not fit on one build plate.";
+            return;
+        }
+    }
+
+    const Slic3r::BoundingBoxf3 arranged_bounds = cube->raw_bounding_box();
+    cube->scale(pattern.handle_xy_size() / arranged_bounds.size().x(),
+                pattern.handle_xy_size() / arranged_bounds.size().y(),
+                pattern.max_layer_z() / arranged_bounds.size().z());
+
+    for (std::size_t index = 0; index < arranged.size(); ++index) {
+        Slic3r::ModelObject* object = index == 0 ? cube : model.add_object(*cube);
+        if (object == nullptr || object->instances.empty()) {
+            error = "A pressure-advance pattern handle could not be created.";
+            return;
+        }
+        const double speed = speeds[index % speeds.size()];
+        const double accel = accelerations[index / speeds.size()];
+        object->name = "pa_pattern_" + std::to_string(static_cast<int>(speed)) + "_" +
+                       std::to_string(static_cast<int>(accel));
+        if (speeds.size() > 1)
+            object->config.set_key_value("outer_wall_speed",
+                                         new Slic3r::ConfigOptionFloatsNullable(1, speed));
+        if (accelerations.size() > 1)
+            object->config.set_key_value("outer_wall_acceleration",
+                                         new Slic3r::ConfigOptionFloatsNullable(1, accel));
+
+        const Slic3r::Vec3d offset(Slic3r::unscale<double>(arranged[index].translation.x()),
+                                   Slic3r::unscale<double>(arranged[index].translation.y()), 0.0);
+        object->instances.front()->set_offset(offset + pattern.handle_pos_offset());
+        object->ensure_on_bed();
+    }
+
+    model.plates_custom_gcodes.clear();
+    model.calib_pa_pattern = std::make_unique<Slic3r::CalibPressureAdvancePattern>(pattern);
+}
+
+bool generate_pressure_advance_pattern_gcodes(Slic3r::Model& model,
+                                              const Slic3r::DynamicPrintConfig& config,
+                                              bool is_bbl_machine,
+                                              std::string& error)
+{
+    if (!model.calib_pa_pattern) {
+        error = "The native pressure-advance pattern generator is unavailable.";
+        return false;
+    }
+    std::vector<Slic3r::CustomGCode::Info> generated;
+    generated.reserve(model.objects.size());
+    for (Slic3r::ModelObject* object : model.objects) {
+        if (object == nullptr)
+            continue;
+        generated.emplace_back(model.calib_pa_pattern->generate_custom_gcodes(
+            config, is_bbl_machine, *object, Slic3r::Vec3d::Zero()));
+    }
+    if (generated.empty()) {
+        error = "No pressure-advance pattern handles were available for G-code generation.";
+        return false;
+    }
+    Slic3r::CustomGCode::Info combined = std::move(generated.front());
+    for (std::size_t object_index = 1; object_index < generated.size(); ++object_index) {
+        if (generated[object_index].gcodes.size() != combined.gcodes.size()) {
+            error = "The pressure-advance pattern G-code layers did not align across handles.";
+            return false;
+        }
+        for (std::size_t layer = 0; layer < combined.gcodes.size(); ++layer)
+            combined.gcodes[layer].extra += generated[object_index].gcodes[layer].extra;
+    }
+    model.plates_custom_gcodes[0] = std::move(combined);
+    return true;
+}
+
 std::vector<double> flow_rate_speeds(const Slic3r::DynamicPrintConfig& config, const char* key,
                                      double line_width, double layer_height,
                                      const Slic3r::Calib_Params& params)
@@ -946,6 +1124,8 @@ SliceResult run_calibration(const CalibrationRequest& request,
     params.step = request.params.step;
     params.print_numbers = request.params.print_numbers;
     params.nozzle_based_resize = request.params.nozzle_based_resize;
+    params.accelerations = request.params.accelerations;
+    params.speeds = request.params.speeds;
     params.shaper_type = request.params.shaper_type;
     params.is_linear = request.params.flow_linear;
     params.pass = request.params.flow_pass;
@@ -966,6 +1146,7 @@ SliceResult run_calibration(const CalibrationRequest& request,
     case Slic3r::CalibMode::Calib_Vol_speed_Tower:
     case Slic3r::CalibMode::Calib_PA_Line:
     case Slic3r::CalibMode::Calib_PA_Tower:
+    case Slic3r::CalibMode::Calib_PA_Pattern:
     case Slic3r::CalibMode::Calib_Flow_Rate:
     case Slic3r::CalibMode::Calib_Retraction_tower:
     case Slic3r::CalibMode::Calib_VFA_Tower:
@@ -1012,6 +1193,8 @@ SliceResult run_calibration(const CalibrationRequest& request,
         case Slic3r::CalibMode::Calib_PA_Tower:
             asset = resources / "calib/pressure_advance/tower_with_seam.drc";
             break;
+        case Slic3r::CalibMode::Calib_PA_Pattern:
+            break;
         case Slic3r::CalibMode::Calib_Flow_Rate:
             asset = resources / "calib/filament_flow" /
                     (params.is_linear
@@ -1031,18 +1214,24 @@ SliceResult run_calibration(const CalibrationRequest& request,
             break;
         default: break;
         }
-        std::error_code file_error;
-        if (!std::filesystem::is_regular_file(asset, file_error) || file_error)
-            return failure("The bundled calibration test model is missing.");
+        const bool creates_pattern = params.mode == Slic3r::CalibMode::Calib_PA_Pattern;
+        Slic3r::Model model;
+        if (!creates_pattern) {
+            std::error_code file_error;
+            if (!std::filesystem::is_regular_file(asset, file_error) || file_error)
+                return failure("The bundled calibration test model is missing.");
 
-        if (progress)
-            progress({8, "Loading the calibration test model"});
-        Slic3r::Model model = read_model_file(asset.string());
-        if (model.objects.empty())
-            return failure("The bundled calibration model did not load.");
-        for (Slic3r::ModelObject* object : model.objects)
-            if (object != nullptr)
-                object->ensure_on_bed();
+            if (progress)
+                progress({8, "Loading the calibration test model"});
+            model = read_model_file(asset.string());
+            if (model.objects.empty())
+                return failure("The bundled calibration model did not load.");
+            for (Slic3r::ModelObject* object : model.objects)
+                if (object != nullptr)
+                    object->ensure_on_bed();
+        } else if (progress) {
+            progress({8, "Preparing the pressure-advance pattern"});
+        }
 
         std::string setup_error;
         switch (params.mode) {
@@ -1057,6 +1246,11 @@ SliceResult run_calibration(const CalibrationRequest& request,
             break;
         case Slic3r::CalibMode::Calib_PA_Tower:
             setup_pressure_advance_tower(model, config, params, setup_error);
+            break;
+        case Slic3r::CalibMode::Calib_PA_Pattern:
+            setup_pressure_advance_pattern(
+                model, config, params,
+                request.profiles.vendor == "BBL" || request.profiles.vendor == "Bambu Lab", setup_error);
             break;
         case Slic3r::CalibMode::Calib_Flow_Rate:
             setup_flow_rate(model, config, params, setup_error);
@@ -1080,7 +1274,14 @@ SliceResult run_calibration(const CalibrationRequest& request,
             return failure(std::move(setup_error));
 
         assign_calibration_filament(model, params.filament_id);
-        center_model_on_bed(model, config);
+        if (params.mode == Slic3r::CalibMode::Calib_PA_Pattern &&
+            !generate_pressure_advance_pattern_gcodes(
+                model, config,
+                request.profiles.vendor == "BBL" || request.profiles.vendor == "Bambu Lab",
+                setup_error))
+            return failure(std::move(setup_error));
+        if (params.mode != Slic3r::CalibMode::Calib_PA_Pattern)
+            center_model_on_bed(model, config);
         config.set_key_value("gcode_comments", new Slic3r::ConfigOptionBool(true));
 
         if (canceled.load(std::memory_order_acquire)) {

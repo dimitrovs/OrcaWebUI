@@ -572,6 +572,20 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
         generate(orca::web::CalibrationKind::pressure_advance_tower, "pressure-advance-tower");
     const std::string pressure_advance_tower_gcode = read_text(pressure_advance_tower.gcode_path);
     CHECK(pressure_advance_tower_gcode.find("; Override pressure advance value") != std::string::npos);
+    const orca::web::SliceResult pressure_advance_pattern =
+        generate(orca::web::CalibrationKind::pressure_advance_pattern, "pressure-advance-pattern");
+    const std::string pressure_advance_pattern_gcode = read_text(pressure_advance_pattern.gcode_path);
+    CHECK(pressure_advance_pattern_gcode.find("; start pressure advance pattern for layer") != std::string::npos);
+    const orca::web::SliceResult pressure_advance_pattern_batch =
+        generate(orca::web::CalibrationKind::pressure_advance_pattern, "pressure-advance-pattern-batch",
+                 [](orca::web::CalibrationRequest& request) {
+                     request.params.speeds = {60.0, 120.0};
+                     request.params.accelerations = {1200.0};
+                 });
+    const std::string pressure_advance_pattern_batch_gcode =
+        read_text(pressure_advance_pattern_batch.gcode_path);
+    CHECK(pressure_advance_pattern_batch_gcode.find("pa_pattern_60_1200") != std::string::npos);
+    CHECK(pressure_advance_pattern_batch_gcode.find("pa_pattern_120_1200") != std::string::npos);
     const orca::web::SliceResult flow_yolo =
         generate(orca::web::CalibrationKind::flow_rate, "flow-rate-yolo");
     const std::string flow_yolo_gcode = read_text(flow_yolo.gcode_path);
@@ -615,6 +629,27 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
     CHECK_FALSE(invalid_result.success);
     CHECK(invalid_result.error.find("temperature") != std::string::npos);
     CHECK_FALSE(std::filesystem::exists(temporary.path / "invalid.gcode"));
+
+    orca::web::CalibrationJob invalid_pattern_job;
+    std::promise<orca::web::SliceResult> invalid_pattern_completed;
+    auto invalid_pattern_future = invalid_pattern_completed.get_future();
+    orca::web::CalibrationRequest invalid_pattern_request;
+    REQUIRE(orca::web::calibration_default_params(
+        profiles, orca::web::CalibrationKind::pressure_advance_pattern,
+        invalid_pattern_request.params));
+    invalid_pattern_request.params.speeds = {100.0};
+    invalid_pattern_request.params.accelerations = {50.0};
+    invalid_pattern_request.profiles = profiles;
+    invalid_pattern_request.gcode_path = temporary.path / "invalid-pattern.gcode";
+    REQUIRE(invalid_pattern_job.start(
+        std::move(invalid_pattern_request), {}, [&](orca::web::SliceResult result) {
+            invalid_pattern_completed.set_value(std::move(result));
+        }));
+    REQUIRE(invalid_pattern_future.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    const orca::web::SliceResult invalid_pattern_result = invalid_pattern_future.get();
+    CHECK_FALSE(invalid_pattern_result.success);
+    CHECK(invalid_pattern_result.error.find("acceleration") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(temporary.path / "invalid-pattern.gcode"));
 }
 #endif
 

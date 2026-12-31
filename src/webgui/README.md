@@ -65,11 +65,12 @@ needed by the server; printer communication still runs entirely in the
 backend.
 
 The Calibration workspace runs temperature-tower, maximum-volumetric-speed,
-pressure-advance line and tower, flow-ratio coarse/fine/YOLO,
+pressure-advance line, tower and pattern, flow-ratio coarse/fine/YOLO,
 retraction-tower, VFA, cornering, and input-shaping frequency and damping tests
 through the real `libslic3r` print pipeline. It
-loads the same bundled DRC models as the desktop
-calibrations, applies their native printer, print and per-object overrides,
+loads the same bundled DRC/3MF assets as the desktop calibrations and uses the
+native `CalibPressureAdvancePattern` generator for PA pattern handles, applies
+their native printer, print and per-object overrides,
 uses `calib_default_params()` and `check_calib_params()` for defaults and range
 validation, and passes the selected parameters to `Print::set_calib_params()` so
 OrcaSlicer's own G-code calibration injection produces each test. Generation

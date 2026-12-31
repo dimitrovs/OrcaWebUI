@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace orca::web {
 
@@ -17,6 +18,7 @@ enum class CalibrationKind
     max_volumetric_speed,
     pressure_advance_line,
     pressure_advance_tower,
+    pressure_advance_pattern,
     flow_rate,
     retraction_tower,
     vfa_tower,
@@ -38,6 +40,8 @@ struct CalibrationParameters
     std::string     shaper_type;
     bool            print_numbers{false};
     bool            nozzle_based_resize{true};
+    std::vector<double> accelerations;
+    std::vector<double> speeds;
     bool            flow_linear{true};
     int             flow_pass{1};
     bool            flow_monotonic{false};

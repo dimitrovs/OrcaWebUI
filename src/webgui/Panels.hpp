@@ -674,11 +674,15 @@ private:
     Wt::WText*                              m_start_label{nullptr};
     Wt::WText*                              m_end_label{nullptr};
     Wt::WText*                              m_step_label{nullptr};
+    Wt::WText*                              m_acceleration_label{nullptr};
+    Wt::WText*                              m_speed_label{nullptr};
     Wt::WText*                              m_flow_method_label{nullptr};
     Wt::WText*                              m_flow_pattern_label{nullptr};
     Wt::WLineEdit*                          m_start_value{nullptr};
     Wt::WLineEdit*                          m_end_value{nullptr};
     Wt::WLineEdit*                          m_step_value{nullptr};
+    Wt::WLineEdit*                          m_acceleration_value{nullptr};
+    Wt::WLineEdit*                          m_speed_value{nullptr};
     Wt::WComboBox*                          m_flow_method{nullptr};
     Wt::WComboBox*                          m_flow_pattern{nullptr};
     Wt::WCheckBox*                          m_resize{nullptr};
