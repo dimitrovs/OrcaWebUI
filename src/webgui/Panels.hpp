@@ -232,6 +232,7 @@ private:
 
     void create_upload_area(Wt::WContainerWidget* parent);
     void submit_text_emboss();
+    void start_text_emboss(TextEmbossRequest request, std::optional<ModelFile> target_model);
     void finish_text_emboss(std::uint64_t generation, TextEmbossResult result);
     void enable_model_drop(Wt::WContainerWidget* zone, Wt::WFileUpload* upload,
                            Wt::WPushButton* upload_button);
@@ -502,11 +503,14 @@ private:
     bool                         m_text_emboss_running{false};
     Wt::WTextArea*               m_text_emboss_text{nullptr};
     Wt::WComboBox*               m_text_emboss_font{nullptr};
+    Wt::WComboBox*               m_text_emboss_placement{nullptr};
     Wt::WLineEdit*               m_text_emboss_height{nullptr};
     Wt::WLineEdit*               m_text_emboss_depth{nullptr};
     Wt::WLineEdit*               m_text_emboss_rotation{nullptr};
     Wt::WPushButton*             m_text_emboss_button{nullptr};
     Wt::WText*                   m_text_emboss_status{nullptr};
+    std::optional<TextEmbossRequest> m_pending_text_emboss;
+    std::optional<ModelFile>     m_pending_text_emboss_model;
     Wt::WFileUpload*            m_model_upload{nullptr};
     Wt::WPushButton*            m_model_upload_button{nullptr};
     Wt::WContainerWidget*       m_model_list{nullptr};

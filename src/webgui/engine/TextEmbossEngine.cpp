@@ -1,5 +1,7 @@
 #include "TextEmbossInternal.hpp"
 
+#include "ModelTransformEngine.hpp"
+
 #include <libslic3r/Emboss.hpp>
 #include <libslic3r/EmbossShape.hpp>
 #include <libslic3r/Format/bbs_3mf.hpp>
@@ -203,6 +205,7 @@ std::vector<TextEmbossFont> TextEmbossJob::fonts()
 namespace detail {
 
 TextEmbossResult generate_text_model(const TextEmbossRequest& request,
+                                     const std::optional<ModelFile>& target_model,
                                      const std::filesystem::path& output_directory,
                                      const std::string& output_prefix,
                                      const std::atomic_bool& canceled)
@@ -223,6 +226,27 @@ TextEmbossResult generate_text_model(const TextEmbossRequest& request,
     if (!std::isfinite(request.place_x_mm) || !std::isfinite(request.place_y_mm) ||
         std::abs(request.place_x_mm) > 1.0e6 || std::abs(request.place_y_mm) > 1.0e6)
         return failure("The text placement is outside the supported build area.");
+    if (request.placement != TextEmbossPlacement::bed &&
+        request.placement != TextEmbossPlacement::raised_surface &&
+        request.placement != TextEmbossPlacement::engraved_surface)
+        return failure("The selected text placement mode is invalid.");
+    const bool surface_placement = request.placement != TextEmbossPlacement::bed;
+    if (surface_placement) {
+        if (!target_model || target_model->id != request.model_id)
+            return failure("The selected model is no longer available for surface embossing.");
+        const auto finite_surface_value = [](double value) {
+            return std::isfinite(value) && std::abs(value) <= 1.0e6;
+        };
+        if (!std::all_of(request.surface_position.begin(), request.surface_position.end(), finite_surface_value) ||
+            !std::all_of(request.surface_normal.begin(), request.surface_normal.end(), finite_surface_value))
+            return failure("The selected emboss surface is invalid.");
+        const double normal_length_squared =
+            request.surface_normal[0] * request.surface_normal[0] +
+            request.surface_normal[1] * request.surface_normal[1] +
+            request.surface_normal[2] * request.surface_normal[2];
+        if (!std::isfinite(normal_length_squared) || normal_length_squared < 1.0e-8)
+            return failure("The selected face has no usable surface normal.");
+    }
 
     const std::filesystem::path font_root = font_directory();
     const std::filesystem::path font_path = font_root / std::string(font_definition->filename);
@@ -264,8 +288,11 @@ TextEmbossResult generate_text_model(const TextEmbossRequest& request,
 
     auto projection_z = std::make_unique<Slic3r::Emboss::ProjectZ>(
         request.depth_mm / shape.scale);
+    const double projection_offset = request.placement == TextEmbossPlacement::engraved_surface
+                                         ? 0.015 - request.depth_mm
+                                         : -0.015;
     const Slic3r::Transform3d projection_transform =
-        Eigen::Translation<double, 3>(0.0, 0.0, -0.015) * Eigen::Scaling(shape.scale);
+        Eigen::Translation<double, 3>(0.0, 0.0, projection_offset) * Eigen::Scaling(shape.scale);
     const Slic3r::Emboss::ProjectTransform projection(std::move(projection_z), projection_transform);
     indexed_triangle_set mesh_data = Slic3r::Emboss::polygons2model(polygons, projection);
     if (was_canceled()) {
@@ -278,39 +305,94 @@ TextEmbossResult generate_text_model(const TextEmbossRequest& request,
     if (mesh_data.indices.size() > max_text_triangles)
         return failure("The selected text is too complex to create as one object.");
 
+    TextEmbossResult result;
     Slic3r::Model model;
-    Slic3r::ModelObject* object = model.add_object();
-    object->name = display_name(text);
-    object->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(1));
-    Slic3r::ModelInstance* instance = object->add_instance();
-    Slic3r::ModelVolume* volume = object->add_volume(Slic3r::TriangleMesh(std::move(mesh_data)));
-    volume->name = object->name;
-    volume->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(1));
-    volume->source.is_from_builtin_objects = true;
-    volume->emboss_shape = shape;
-    volume->text_configuration = text_configuration;
-    volume->calculate_convex_hull();
+    const std::string volume_name = display_name(text);
+    if (!surface_placement) {
+        Slic3r::ModelObject* object = model.add_object();
+        object->name = volume_name;
+        object->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(1));
+        Slic3r::ModelInstance* instance = object->add_instance();
+        Slic3r::ModelVolume* volume = object->add_volume(Slic3r::TriangleMesh(std::move(mesh_data)));
+        volume->name = volume_name;
+        volume->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(1));
+        volume->source.is_from_builtin_objects = true;
+        volume->emboss_shape = shape;
+        volume->text_configuration = text_configuration;
+        volume->calculate_convex_hull();
 
-    const Slic3r::BoundingBoxf3 bounds = volume->mesh().bounding_box();
-    const Slic3r::Vec3d center = bounds.center();
-    const Slic3r::Transform3d local(
-        Eigen::Translation<double, 3>(-center.x(), -center.y(), -bounds.min.z()));
-    const Slic3r::Transform3d rotation(
-        Eigen::AngleAxisd(Slic3r::Geometry::deg2rad(request.rotation_z_degrees), Slic3r::Vec3d::UnitZ()));
-    const Slic3r::Transform3d placement(
-        Eigen::Translation<double, 3>(request.place_x_mm, request.place_y_mm, 0.0));
-    instance->set_transformation(Slic3r::Geometry::Transformation(placement * rotation * local));
-    object->invalidate_bounding_box();
-    object->ensure_on_bed();
+        const Slic3r::BoundingBoxf3 bounds = volume->mesh().bounding_box();
+        const Slic3r::Vec3d center = bounds.center();
+        const Slic3r::Transform3d local(
+            Eigen::Translation<double, 3>(-center.x(), -center.y(), -bounds.min.z()));
+        const Slic3r::Transform3d rotation(Eigen::AngleAxisd(
+            Slic3r::Geometry::deg2rad(request.rotation_z_degrees), Slic3r::Vec3d::UnitZ()));
+        const Slic3r::Transform3d placement(
+            Eigen::Translation<double, 3>(request.place_x_mm, request.place_y_mm, 0.0));
+        instance->set_transformation(Slic3r::Geometry::Transformation(placement * rotation * local));
+        object->invalidate_bounding_box();
+        object->ensure_on_bed();
+        result.client_name = file_name(text);
+    } else {
+        model = read_model_file(target_model->stored_path.string());
+        apply_model_primitives(model, *target_model);
+        apply_model_transform(model, target_model->transform);
+        apply_model_structure(model, *target_model);
+        if (request.object_index >= model.objects.size() || model.objects[request.object_index] == nullptr)
+            return failure("The embossed model object is no longer available.");
+        Slic3r::ModelObject* object = model.objects[request.object_index];
+        if (request.instance_index >= object->instances.size() ||
+            object->instances[request.instance_index] == nullptr)
+            return failure("The embossed model instance is no longer available.");
+
+        const Slic3r::Vec3d normal = Slic3r::Vec3d(request.surface_normal[0], request.surface_normal[1],
+                                                  request.surface_normal[2])
+                                        .normalized();
+        const Slic3r::Vec3d position(request.surface_position[0], request.surface_position[1],
+                                     request.surface_position[2]);
+        Slic3r::Transform3d surface_world =
+            Slic3r::Emboss::create_transformation_onto_surface(position, normal);
+        Slic3r::Emboss::apply_transformation(
+            static_cast<float>(Slic3r::Geometry::deg2rad(request.rotation_z_degrees)), std::nullopt,
+            surface_world);
+        const Slic3r::Transform3d object_local =
+            object->instances[request.instance_index]->get_matrix().inverse() * surface_world;
+        const Slic3r::ModelVolumeType volume_type =
+            request.placement == TextEmbossPlacement::raised_surface ? Slic3r::ModelVolumeType::MODEL_PART
+                                                                     : Slic3r::ModelVolumeType::NEGATIVE_VOLUME;
+        Slic3r::ModelVolume* volume = object->add_volume(Slic3r::make_cube(1.0, 1.0, 1.0), volume_type);
+        volume->set_mesh(Slic3r::TriangleMesh(std::move(mesh_data)));
+        volume->calculate_convex_hull();
+        volume->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(1));
+        volume->source.is_from_builtin_objects = true;
+        volume->name = volume_name;
+        volume->set_transformation(object_local);
+        volume->emboss_shape = shape;
+        volume->text_configuration = text_configuration;
+        object->sort_volumes(true);
+        object->invalidate_bounding_box();
+        if (volume_type == Slic3r::ModelVolumeType::MODEL_PART)
+            object->ensure_on_bed();
+
+        const std::filesystem::path input_name(target_model->client_name);
+        std::string stem = input_name.filename().stem().string();
+        if (stem.empty())
+            stem = "model";
+        constexpr std::string_view suffix = " (text)";
+        if (stem.size() < suffix.size() ||
+            std::string_view(stem).substr(stem.size() - suffix.size()) != suffix)
+            stem += suffix;
+        result.client_name = stem + ".3mf";
+        result.derived_model = true;
+        result.model_id = target_model->id;
+    }
 
     std::error_code directory_error;
     std::filesystem::create_directories(output_directory, directory_error);
     if (directory_error)
         return failure("The text output folder could not be created.");
 
-    TextEmbossResult result;
     result.path = output_directory / (clean_prefix(output_prefix) + ".3mf");
-    result.client_name = file_name(text);
     std::error_code remove_error;
     std::filesystem::remove(result.path, remove_error);
     Slic3r::DynamicPrintConfig store_config;

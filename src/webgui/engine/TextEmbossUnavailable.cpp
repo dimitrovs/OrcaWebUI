@@ -15,6 +15,7 @@ std::vector<TextEmbossFont> TextEmbossJob::fonts()
 namespace detail {
 
 TextEmbossResult generate_text_model(const TextEmbossRequest&,
+                                     const std::optional<ModelFile>&,
                                      const std::filesystem::path&,
                                      const std::string&,
                                      const std::atomic_bool&)

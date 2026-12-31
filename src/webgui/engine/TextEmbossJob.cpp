@@ -20,6 +20,16 @@ bool TextEmbossJob::start(const TextEmbossRequest& request,
                           std::string output_prefix,
                           TextEmbossCallback complete)
 {
+    return start(request, std::nullopt, std::move(output_directory), std::move(output_prefix),
+                 std::move(complete));
+}
+
+bool TextEmbossJob::start(const TextEmbossRequest& request,
+                          std::optional<ModelFile> target_model,
+                          std::filesystem::path output_directory,
+                          std::string output_prefix,
+                          TextEmbossCallback complete)
+{
     detail::ensure_native_environment();
     std::lock_guard lock(m_worker_mutex);
     if (m_running.load(std::memory_order_acquire))
@@ -29,11 +39,12 @@ bool TextEmbossJob::start(const TextEmbossRequest& request,
 
     m_canceled.store(false, std::memory_order_release);
     m_running.store(true, std::memory_order_release);
-    m_worker = std::thread([this, request, output_directory = std::move(output_directory),
+    m_worker = std::thread([this, request, target_model = std::move(target_model),
+                            output_directory = std::move(output_directory),
                             output_prefix = std::move(output_prefix), complete = std::move(complete)]() mutable {
         TextEmbossResult result;
         try {
-            result = detail::generate_text_model(request, output_directory, output_prefix, m_canceled);
+            result = detail::generate_text_model(request, target_model, output_directory, output_prefix, m_canceled);
         } catch (const std::exception& error) {
             result.error = error.what();
         } catch (...) {

@@ -385,6 +385,7 @@ void ModelViewport::set_tool(ViewportTool tool)
     removeStyleClass("lay-on-face-tool");
     removeStyleClass("brim-ears-tool");
     removeStyleClass("paint-tool");
+    removeStyleClass("text-emboss-tool");
     if (tool == ViewportTool::move)
         addStyleClass("move-tool");
     else if (tool == ViewportTool::rotate)
@@ -399,6 +400,8 @@ void ModelViewport::set_tool(ViewportTool tool)
         addStyleClass("brim-ears-tool");
     else if (tool == ViewportTool::paint)
         addStyleClass("paint-tool");
+    else if (tool == ViewportTool::text_emboss)
+        addStyleClass("text-emboss-tool");
     m_handler_dirty = true;
     if (m_camera_matrix.initialized())
         repaintGL(Wt::GLClientSideRenderer::UPDATE_GL | Wt::GLClientSideRenderer::PAINT_GL);

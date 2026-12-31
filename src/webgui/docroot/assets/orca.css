@@ -694,7 +694,9 @@ input {
 .model-viewport.brim-ears-tool,
 .model-viewport.brim-ears-tool:active,
 .model-viewport.paint-tool,
-.model-viewport.paint-tool:active {
+.model-viewport.paint-tool:active,
+.model-viewport.text-emboss-tool,
+.model-viewport.text-emboss-tool:active {
     cursor: crosshair;
 }
 

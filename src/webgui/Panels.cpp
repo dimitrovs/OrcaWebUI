@@ -1563,7 +1563,7 @@ void PreparePanel::create_upload_area(Wt::WContainerWidget* parent)
     auto* text_panel = add_container(*card, "text-emboss-panel");
     add_text(*text_panel, "Text emboss", "paint-title");
     add_text(*text_panel,
-             "Create a native editable text object from OrcaSlicer's bundled fonts.",
+             "Create a native text object or place raised or engraved text on a selected face.",
              "muted-copy");
     m_text_emboss_text = text_panel->addNew<Wt::WTextArea>();
     m_text_emboss_text->addStyleClass("override-textarea text-emboss-text");
@@ -1580,6 +1580,37 @@ void PreparePanel::create_upload_area(Wt::WContainerWidget* parent)
     const std::vector<TextEmbossFont> text_fonts = TextEmbossJob::fonts();
     for (const TextEmbossFont& font : text_fonts)
         m_text_emboss_font->addItem(font.label);
+
+    auto* placement_row = add_container(*text_panel, "text-emboss-row");
+    add_text(*placement_row, "Placement", "override-label");
+    m_text_emboss_placement = placement_row->addNew<Wt::WComboBox>();
+    m_text_emboss_placement->addStyleClass("profile-combo text-emboss-placement");
+    m_text_emboss_placement->setAttributeValue("aria-label", "Text emboss placement");
+    m_text_emboss_placement->addItem("Add on build plate");
+    m_text_emboss_placement->addItem("Raise on selected face");
+    m_text_emboss_placement->addItem("Engrave selected face");
+    m_text_emboss_placement->changed().connect([this]() {
+        if (m_text_emboss_button) {
+            const int mode = std::clamp(m_text_emboss_placement->currentIndex(), 0, 2);
+            m_text_emboss_button->setText(mode == 0 ? "Add text object"
+                                           : mode == 1 ? "Pick raised face"
+                                                       : "Pick engraved face");
+        }
+        if (m_pending_text_emboss) {
+            m_pending_text_emboss.reset();
+            m_pending_text_emboss_model.reset();
+            if (m_viewport_tool == ModelViewport::ViewportTool::text_emboss) {
+                m_viewport_tool = ModelViewport::ViewportTool::none;
+                if (m_model_viewport)
+                    m_model_viewport->set_tool(m_viewport_tool);
+                update_viewport_tool_buttons();
+            }
+            if (m_text_emboss_button)
+                m_text_emboss_button->enable();
+            if (m_text_emboss_status)
+                m_text_emboss_status->setText("Placement mode changed. Submit the text settings again.");
+        }
+    });
 
     auto* dimensions = add_container(*text_panel, "text-emboss-grid");
     auto add_dimension = [&](const char* label, const char* value, const char* aria,
@@ -1641,35 +1672,79 @@ void PreparePanel::submit_text_emboss()
         return;
     }
 
-    const ProfileSelection selection = m_settings.snapshot();
-    const ProfileCatalog& catalog = load_profile_catalog(selection.vendor);
-    const auto printer = std::find_if(catalog.printers.begin(), catalog.printers.end(),
-                                      [&](const PrinterProfiles& candidate) {
-                                          return candidate.name == selection.printer;
-                                      });
-    if (printer == catalog.printers.end() || printer->printable_area.empty()) {
-        m_notify("Select a printer profile before adding an embossed text object.", NoticeKind::error);
-        return;
-    }
-    double minimum_x = printer->printable_area.front()[0];
-    double maximum_x = minimum_x;
-    double minimum_y = printer->printable_area.front()[1];
-    double maximum_y = minimum_y;
-    for (const auto& point : printer->printable_area) {
-        minimum_x = std::min(minimum_x, point[0]);
-        maximum_x = std::max(maximum_x, point[0]);
-        minimum_y = std::min(minimum_y, point[1]);
-        maximum_y = std::max(maximum_y, point[1]);
-    }
-
     TextEmbossRequest request;
     request.text = m_text_emboss_text->text().toUTF8();
     request.font_id = fonts[static_cast<std::size_t>(font_index)].id;
     request.height_mm = height;
     request.depth_mm = depth;
     request.rotation_z_degrees = rotation;
-    request.place_x_mm = (minimum_x + maximum_x) * 0.5;
-    request.place_y_mm = (minimum_y + maximum_y) * 0.5;
+
+    const int placement = m_text_emboss_placement
+                              ? std::clamp(m_text_emboss_placement->currentIndex(), 0, 2)
+                              : 0;
+    if (placement == 0) {
+        const ProfileSelection selection = m_settings.snapshot();
+        const ProfileCatalog& catalog = load_profile_catalog(selection.vendor);
+        const auto printer = std::find_if(catalog.printers.begin(), catalog.printers.end(),
+                                          [&](const PrinterProfiles& candidate) {
+                                              return candidate.name == selection.printer;
+                                          });
+        if (printer == catalog.printers.end() || printer->printable_area.empty()) {
+            m_notify("Select a printer profile before adding an embossed text object.", NoticeKind::error);
+            return;
+        }
+        double minimum_x = printer->printable_area.front()[0];
+        double maximum_x = minimum_x;
+        double minimum_y = printer->printable_area.front()[1];
+        double maximum_y = minimum_y;
+        for (const auto& point : printer->printable_area) {
+            minimum_x = std::min(minimum_x, point[0]);
+            maximum_x = std::max(maximum_x, point[0]);
+            minimum_y = std::min(minimum_y, point[1]);
+            maximum_y = std::max(maximum_y, point[1]);
+        }
+        request.placement = TextEmbossPlacement::bed;
+        request.place_x_mm = (minimum_x + maximum_x) * 0.5;
+        request.place_y_mm = (minimum_y + maximum_y) * 0.5;
+        start_text_emboss(std::move(request), std::nullopt);
+        return;
+    }
+
+    if (m_selected_model_ids.size() != 1 || m_selected_model_id == 0) {
+        m_notify("Select exactly one model before placing text on a face.", NoticeKind::information);
+        return;
+    }
+    const std::uint64_t plate_id = m_store.active_plate_id();
+    const std::vector<ModelFile> models = m_store.models_for_plate(plate_id);
+    const auto target = std::find_if(models.begin(), models.end(), [&](const ModelFile& candidate) {
+        return candidate.id == m_selected_model_id;
+    });
+    if (target == models.end() || !target->structure_resolved) {
+        m_notify("Wait for the selected model preview before placing text on it.", NoticeKind::information);
+        return;
+    }
+    request.placement = placement == 1 ? TextEmbossPlacement::raised_surface
+                                       : TextEmbossPlacement::engraved_surface;
+    request.model_id = target->id;
+    m_pending_text_emboss = request;
+    m_pending_text_emboss_model = *target;
+    m_viewport_tool = ModelViewport::ViewportTool::text_emboss;
+    if (m_model_viewport)
+        m_model_viewport->set_tool(m_viewport_tool);
+    update_viewport_tool_buttons();
+    render_brim_ear_controls();
+    render_paint_controls();
+    m_text_emboss_button->disable();
+    const std::string status = placement == 1
+                                   ? "Click a face on the selected model to raise the text."
+                                   : "Click a face on the selected model to engrave the text.";
+    m_text_emboss_status->setText(status);
+    m_notify(status.c_str(), NoticeKind::information);
+}
+
+void PreparePanel::start_text_emboss(TextEmbossRequest request,
+                                     std::optional<ModelFile> target_model)
+{
 
     const std::uint64_t generation = ++m_text_emboss_generation;
     m_text_emboss_running = true;
@@ -1682,7 +1757,7 @@ void PreparePanel::submit_text_emboss()
     auto* updates = &m_updates;
     m_updates.acquire();
     const bool started = m_text_emboss_job.start(
-        request, m_store.root(), "text-" + std::to_string(generation),
+        request, std::move(target_model), m_store.root(), "text-" + std::to_string(generation),
         [this, alive, session_id, generation, updates](TextEmbossResult result) {
             post_to_session(session_id, alive,
                             [this, generation, result = std::move(result)]() mutable {
@@ -1714,24 +1789,46 @@ void PreparePanel::finish_text_emboss(std::uint64_t generation, TextEmbossResult
         return;
     }
 
-    ImportResult imported = m_store.import_file(result.path, result.client_name, ImportTransfer::move);
-    if (!imported.ok()) {
-        std::error_code cleanup_error;
-        std::filesystem::remove(result.path, cleanup_error);
-        const std::string error = "The embossed text model could not be added to the project: " +
-                                  SessionStore::error_message(imported.error);
-        if (m_text_emboss_status)
-            m_text_emboss_status->setText(error);
-        m_notify(error.c_str(), NoticeKind::error);
-        return;
+    std::uint64_t selected_id = 0;
+    std::string selected_name = result.client_name;
+    std::string message;
+    if (result.derived_model) {
+        std::vector<DerivedModelSource> sources;
+        sources.push_back({result.path, result.client_name, "model/3mf", result.bytes});
+        const auto replaced = m_store.replace_model_with_derived_sources(result.model_id, std::move(sources));
+        if (!replaced) {
+            std::error_code cleanup_error;
+            std::filesystem::remove(result.path, cleanup_error);
+            const std::string error = "The embossed text could not be applied to the selected model.";
+            if (m_text_emboss_status)
+                m_text_emboss_status->setText(error);
+            m_notify(error.c_str(), NoticeKind::error);
+            return;
+        }
+        selected_id = result.model_id;
+        message = "Updated " + selected_name + " with embossed text.";
+    } else {
+        ImportResult imported = m_store.import_file(result.path, result.client_name, ImportTransfer::move);
+        if (!imported.ok()) {
+            std::error_code cleanup_error;
+            std::filesystem::remove(result.path, cleanup_error);
+            const std::string error = "The embossed text model could not be added to the project: " +
+                                      SessionStore::error_message(imported.error);
+            if (m_text_emboss_status)
+                m_text_emboss_status->setText(error);
+            m_notify(error.c_str(), NoticeKind::error);
+            return;
+        }
+        selected_id = imported.model->id;
+        selected_name = imported.model->client_name;
+        message = "Added " + selected_name + " to the active build plate.";
     }
 
-    const std::string message = "Added " + imported.model->client_name + " to the active build plate.";
     if (m_text_emboss_status)
         m_text_emboss_status->setText(message);
     if (m_text_emboss_text)
         m_text_emboss_text->setText("");
-    select_model(imported.model->id);
+    select_model(selected_id);
     start_model_preview();
     m_notify(message.c_str(), NoticeKind::success);
 }
@@ -4310,12 +4407,39 @@ void PreparePanel::move_selected_to_plate()
 void PreparePanel::select_model(std::uint64_t id)
 {
     m_selected_model_id = id;
+    m_selected_model_ids.clear();
+    if (id != 0)
+        m_selected_model_ids.push_back(id);
     refresh_models();
     update_model_view_selection();
 }
 
 void PreparePanel::handle_model_pick(ModelPickHit hit, bool additive)
 {
+    if (m_viewport_tool == ModelViewport::ViewportTool::text_emboss) {
+        if (!m_pending_text_emboss || !m_pending_text_emboss_model ||
+            hit.model_id != m_pending_text_emboss_model->id || hit.modifier_kind != 0) {
+            m_notify("Click a visible face on the selected model.", NoticeKind::information);
+            return;
+        }
+        TextEmbossRequest request = *m_pending_text_emboss;
+        std::optional<ModelFile> target_model = std::move(m_pending_text_emboss_model);
+        m_pending_text_emboss.reset();
+        m_pending_text_emboss_model.reset();
+        request.model_id = hit.model_id;
+        request.object_index = hit.object_index;
+        request.instance_index = hit.instance_index;
+        request.surface_position = hit.position;
+        request.surface_normal = hit.normal;
+        m_viewport_tool = ModelViewport::ViewportTool::none;
+        if (m_model_viewport)
+            m_model_viewport->set_tool(m_viewport_tool);
+        update_viewport_tool_buttons();
+        render_brim_ear_controls();
+        render_paint_controls();
+        start_text_emboss(std::move(request), std::move(target_model));
+        return;
+    }
     if (m_viewport_tool == ModelViewport::ViewportTool::paint) {
         if (hit.model_id != 0 && hit.modifier_kind == 0 && m_selected_model_ids.size() == 1 &&
             hit.model_id == m_selected_model_id)
@@ -5055,6 +5179,17 @@ void PreparePanel::update_model_view_selection()
         m_viewport_tool = ModelViewport::ViewportTool::none;
     if (m_viewport_tool == ModelViewport::ViewportTool::paint && m_selected_model_ids.size() != 1)
         m_viewport_tool = ModelViewport::ViewportTool::none;
+    if (m_viewport_tool == ModelViewport::ViewportTool::text_emboss &&
+        (!m_pending_text_emboss_model || m_selected_model_ids.size() != 1 ||
+         m_selected_model_id != m_pending_text_emboss_model->id)) {
+        m_pending_text_emboss.reset();
+        m_pending_text_emboss_model.reset();
+        m_viewport_tool = ModelViewport::ViewportTool::none;
+        if (m_text_emboss_button)
+            m_text_emboss_button->enable();
+        if (m_text_emboss_status)
+            m_text_emboss_status->setText("Surface text placement was canceled because the selection changed.");
+    }
     if (m_model_viewport) {
         m_model_viewport->set_selection(m_selected_model_id, m_selected_model_ids);
         m_model_viewport->set_tool(m_viewport_tool);
@@ -5098,6 +5233,14 @@ void PreparePanel::update_model_view_selection()
 
 void PreparePanel::toggle_viewport_tool(ModelViewport::ViewportTool tool)
 {
+    if (m_pending_text_emboss && tool != ModelViewport::ViewportTool::text_emboss) {
+        m_pending_text_emboss.reset();
+        m_pending_text_emboss_model.reset();
+        if (m_text_emboss_button)
+            m_text_emboss_button->enable();
+        if (m_text_emboss_status)
+            m_text_emboss_status->setText("Surface text placement was canceled.");
+    }
     const bool needs_selection = tool == ModelViewport::ViewportTool::move ||
                                  tool == ModelViewport::ViewportTool::rotate ||
                                  tool == ModelViewport::ViewportTool::scale;

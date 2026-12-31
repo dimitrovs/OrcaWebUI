@@ -290,10 +290,14 @@ standard BBS 3MF. Six bundled Latin, Korean and Simplified Chinese fonts are
 selectable, along with text height, extrusion depth and Z rotation. The new
 object is centered on the active printer's printable area, added as one
 undoable project step, and then follows the ordinary preview, transform,
-slicing, export and project-save paths. This first Wt implementation creates a
-standalone printable text object; placing text directly onto a selected model
-surface remains a later gizmo step. Installed builds place the fonts under
-`share/orcaslicer-web/fonts`; `ORCA_WEB_FONT_DIR` overrides that location.
+slicing, export and project-save paths. When one model is selected, the same
+form can enter a viewport placement mode: clicking a visible face attaches
+raised text as a native `MODEL_PART`, or engraving as a `NEGATIVE_VOLUME`, using
+OrcaSlicer's surface-normal transformation. The modified object is replaced as
+one derived 3MF source and remains undoable. Text is projected onto the clicked
+plane rather than wrapped or cut to curved underlying geometry. Installed builds
+place the fonts under `share/orcaslicer-web/fonts`; `ORCA_WEB_FONT_DIR` overrides
+that location.
 
 Plane cutting runs through the native `Slic3r::Cut` engine on a background
 worker. The object controls offer an X, Y or Z cutting plane positioned from 0

@@ -1,13 +1,18 @@
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "model/SessionStore.hpp"
 
 namespace orca::web {
 
@@ -15,6 +20,13 @@ struct TextEmbossFont
 {
     std::string id;
     std::string label;
+};
+
+enum class TextEmbossPlacement : std::uint8_t
+{
+    bed,
+    raised_surface,
+    engraved_surface,
 };
 
 struct TextEmbossRequest
@@ -26,6 +38,12 @@ struct TextEmbossRequest
     double      rotation_z_degrees{0.0};
     double      place_x_mm{0.0};
     double      place_y_mm{0.0};
+    TextEmbossPlacement placement{TextEmbossPlacement::bed};
+    std::uint64_t model_id{0};
+    std::size_t object_index{0};
+    std::size_t instance_index{0};
+    std::array<double, 3> surface_position{0.0, 0.0, 0.0};
+    std::array<double, 3> surface_normal{0.0, 0.0, 1.0};
 };
 
 struct TextEmbossResult
@@ -35,6 +53,8 @@ struct TextEmbossResult
     std::filesystem::path path;
     std::string           client_name;
     std::uint64_t         bytes{0};
+    bool                  derived_model{false};
+    std::uint64_t         model_id{0};
 };
 
 using TextEmbossCallback = std::function<void(TextEmbossResult)>;
@@ -52,6 +72,11 @@ public:
     static std::vector<TextEmbossFont> fonts();
 
     bool start(const TextEmbossRequest& request,
+               std::filesystem::path output_directory,
+               std::string output_prefix,
+               TextEmbossCallback complete);
+    bool start(const TextEmbossRequest& request,
+               std::optional<ModelFile> target_model,
                std::filesystem::path output_directory,
                std::string output_prefix,
                TextEmbossCallback complete);

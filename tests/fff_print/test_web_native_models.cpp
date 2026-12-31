@@ -168,6 +168,90 @@ TEST_CASE("Native text emboss creates an editable native text object", "[WebGuiN
     CHECK(sliced.statistics.gcode_bytes > 0);
 }
 
+TEST_CASE("Native text emboss raises and engraves the selected face", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::TextEmbossJob::available());
+    TemporaryDirectory temporary;
+    store_cube(temporary.path / "surface-text.stl", 20.0);
+    const orca::web::ModelFile input =
+        model_file(19, "surface-text.stl", temporary.path / "surface-text.stl");
+
+    Slic3r::Model native = load_native_model(input.stored_path);
+    REQUIRE(native.objects.size() == 1);
+    Slic3r::ModelObject* object = native.objects.front();
+    REQUIRE(object->instances.size() == 1);
+    REQUIRE(object->volumes.size() == 1);
+    Slic3r::ModelVolume* base_volume = object->volumes.front();
+    const Slic3r::Transform3d base_world =
+        object->instances.front()->get_matrix() * base_volume->get_matrix();
+    const Slic3r::BoundingBoxf3 base_bounds =
+        base_volume->mesh().transformed_bounding_box(base_world);
+    const Slic3r::Vec3d surface_position(base_bounds.center().x(), base_bounds.center().y(),
+                                         base_bounds.max.z());
+
+    orca::web::TextEmbossRequest request;
+    request.text = "TOP";
+    request.font_id = "sarabun-medium";
+    request.height_mm = 6.0;
+    request.depth_mm = 1.2;
+    request.model_id = input.id;
+    request.object_index = 0;
+    request.instance_index = 0;
+    request.surface_position = {surface_position.x(), surface_position.y(), surface_position.z()};
+    request.surface_normal = {0.0, 0.0, 1.0};
+
+    request.placement = orca::web::TextEmbossPlacement::raised_surface;
+    orca::web::TextEmbossJob raised_job;
+    const auto raised = run_job<orca::web::TextEmbossResult>([&](auto complete) {
+        return raised_job.start(request, input, temporary.path, "raised-text", std::move(complete));
+    });
+    INFO(raised.error);
+    REQUIRE(raised.success);
+    REQUIRE(raised.derived_model);
+    CHECK(raised.model_id == input.id);
+    Slic3r::Model raised_model = load_native_model(raised.path);
+    REQUIRE(raised_model.objects.size() == 1);
+    Slic3r::ModelObject* raised_object = raised_model.objects.front();
+    REQUIRE(raised_object->volumes.size() == 2);
+    const auto raised_text = std::find_if(raised_object->volumes.begin(), raised_object->volumes.end(),
+                                          [](const Slic3r::ModelVolume* volume) {
+                                              return volume != nullptr && volume->is_text();
+                                          });
+    REQUIRE(raised_text != raised_object->volumes.end());
+    CHECK((*raised_text)->type() == Slic3r::ModelVolumeType::MODEL_PART);
+    CHECK((*raised_text)->text_configuration->text == "TOP");
+    const Slic3r::Transform3d raised_world =
+        raised_object->instances.front()->get_matrix() * (*raised_text)->get_matrix();
+    const Slic3r::BoundingBoxf3 raised_bounds =
+        (*raised_text)->mesh().transformed_bounding_box(raised_world);
+    CHECK(std::abs(raised_bounds.min.z() - base_bounds.max.z()) < 0.05);
+    CHECK(raised_bounds.max.z() > base_bounds.max.z() + 1.0);
+
+    request.text = "CUT";
+    request.placement = orca::web::TextEmbossPlacement::engraved_surface;
+    orca::web::TextEmbossJob engraved_job;
+    const auto engraved = run_job<orca::web::TextEmbossResult>([&](auto complete) {
+        return engraved_job.start(request, input, temporary.path, "engraved-text", std::move(complete));
+    });
+    INFO(engraved.error);
+    REQUIRE(engraved.success);
+    Slic3r::Model engraved_model = load_native_model(engraved.path);
+    REQUIRE(engraved_model.objects.size() == 1);
+    Slic3r::ModelObject* engraved_object = engraved_model.objects.front();
+    REQUIRE(engraved_object->volumes.size() == 2);
+    const auto engraved_text = std::find_if(
+        engraved_object->volumes.begin(), engraved_object->volumes.end(),
+        [](const Slic3r::ModelVolume* volume) { return volume != nullptr && volume->is_text(); });
+    REQUIRE(engraved_text != engraved_object->volumes.end());
+    CHECK((*engraved_text)->type() == Slic3r::ModelVolumeType::NEGATIVE_VOLUME);
+    const Slic3r::Transform3d engraved_world =
+        engraved_object->instances.front()->get_matrix() * (*engraved_text)->get_matrix();
+    const Slic3r::BoundingBoxf3 engraved_bounds =
+        (*engraved_text)->mesh().transformed_bounding_box(engraved_world);
+    CHECK(engraved_bounds.max.z() - base_bounds.max.z() < 0.05);
+    CHECK(engraved_bounds.min.z() < base_bounds.max.z() - 1.0);
+}
+
 TEST_CASE("Native arrangement places two real models on the selected plate", "[WebGuiNativeModels]")
 {
     REQUIRE(orca::web::ModelArrangeJob::available());
