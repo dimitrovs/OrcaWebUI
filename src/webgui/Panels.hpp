@@ -742,6 +742,7 @@ private:
         webcam_discovery,
         webcam_snapshot,
         flashforge_prepare,
+        flashforge_discovery,
     };
 
     void test_connection();
@@ -750,6 +751,9 @@ private:
     void upload_gcode();
     void finish_upload_gcode(PrinterHostResult result);
     void prepare_flashforge_upload(bool for_upload);
+    void discover_flashforge();
+    void finish_flashforge_discovery(FlashforgeDiscoveryResult result);
+    void select_flashforge_discovery(int index);
     void finish_flashforge_preparation(FlashforgePrepareResult result, bool for_upload,
                                        std::uint64_t profile_revision);
     void rebuild_flashforge_mappings();
@@ -790,6 +794,7 @@ private:
     std::shared_ptr<std::atomic_bool> m_alive;
     PrinterHostJob            m_printer_job;
     FlashforgePrepareJob      m_flashforge_job;
+    FlashforgeDiscoveryJob    m_flashforge_discovery_job;
     Wt::Signals::connection   m_client_connection;
     Wt::WLineEdit*            m_endpoint{nullptr};
     Wt::WText*                m_serial_label{nullptr};
@@ -829,6 +834,9 @@ private:
     Wt::WCheckBox*            m_flashforge_ifs{nullptr};
     Wt::WCheckBox*            m_flashforge_flow{nullptr};
     Wt::WPushButton*          m_flashforge_refresh_button{nullptr};
+    Wt::WPushButton*          m_flashforge_discover_button{nullptr};
+    Wt::WComboBox*            m_flashforge_discovered_combo{nullptr};
+    Wt::WText*                m_flashforge_discovery_status{nullptr};
     std::vector<Wt::WComboBox*> m_flashforge_mapping_combos;
     std::vector<std::vector<int>> m_flashforge_combo_slots;
     Wt::WText*                m_status_title{nullptr};
@@ -873,6 +881,7 @@ private:
     std::uint64_t             m_flashforge_profile_revision{0};
     bool                      m_flashforge_prepared{false};
     bool                      m_flashforge_supports_material_station{false};
+    std::vector<FlashforgeDiscoveredHost> m_flashforge_discovered;
     bool                      m_flashforge_manual_filament_change{false};
     bool                      m_flashforge_flow_calibration_supported{false};
 };

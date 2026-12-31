@@ -628,6 +628,10 @@ for connection tests and start-after-upload requests. Without that pair, the
 client falls back to Flashforge's serial TCP protocol on port 8899. The serial
 number and access code remain in the Wt session and are never sent from browser
 JavaScript or written to project files.
+The Device panel can run the upstream UDP LAN discovery on the server and
+populate the endpoint and serial number from a discovered printer. The browser
+never sends discovery traffic; the user still enters the local API access code
+before testing or using authenticated local API operations.
 For local API uploads, the Device panel can read the printer's IFS material
 slots through the same upstream `fetch_material_slots()` implementation used by
 the desktop send dialog. It resolves the selected printer and filament profiles

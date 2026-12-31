@@ -23,6 +23,17 @@ FlashforgePrepareResult prepare_flashforge_host(const PrinterHostRequest&,
     return {false, "The Flashforge backend is unavailable in this standalone web build."};
 }
 
+FlashforgeDiscoveryResult discover_flashforge_hosts(int, int, int)
+{
+    return {false, "The Flashforge backend is unavailable in this standalone web build.", {}};
+}
+
+bool parse_flashforge_discovery_response(const std::vector<unsigned char>&, const std::string&,
+                                         FlashforgeDiscoveredHost&)
+{
+    return false;
+}
+
 bool flashforge_slot_matches_filament(const FlashforgeSlotInfo&, const FlashforgeFilamentInfo&)
 {
     return false;
@@ -105,6 +116,29 @@ void FlashforgePrepareJob::cancel_and_wait()
 }
 
 bool FlashforgePrepareJob::running() const
+{
+    return false;
+}
+
+FlashforgeDiscoveryJob::FlashforgeDiscoveryJob() = default;
+
+FlashforgeDiscoveryJob::~FlashforgeDiscoveryJob() = default;
+
+bool FlashforgeDiscoveryJob::start(CompleteCallback complete)
+{
+    (void)complete;
+    return false;
+}
+
+void FlashforgeDiscoveryJob::cancel()
+{
+}
+
+void FlashforgeDiscoveryJob::cancel_and_wait()
+{
+}
+
+bool FlashforgeDiscoveryJob::running() const
 {
     return false;
 }

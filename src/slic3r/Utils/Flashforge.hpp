@@ -54,6 +54,8 @@ public:
     bool                       fetch_material_slots(std::vector<FlashforgeMaterialSlot>& slots, bool* supports_material_station, wxString& msg) const;
     // Parses a local API "detail" reply. Returns false when the body is not valid JSON.
     static bool                parse_material_slots(const std::string& body, std::vector<FlashforgeMaterialSlot>& slots, bool* supports_material_station);
+    static bool                parse_discovery_response(const std::vector<unsigned char>& response, const std::string& ip_address,
+                                                        FlashforgeDiscoveredPrinter& printer);
     static bool                discover_printers(std::vector<FlashforgeDiscoveredPrinter>& printers, wxString& msg, int timeout_ms = 10000, int idle_timeout_ms = 1500, int max_retries = 3);
 
 private:

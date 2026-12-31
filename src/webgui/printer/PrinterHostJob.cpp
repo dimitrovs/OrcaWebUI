@@ -354,6 +354,60 @@ FlashforgePrepareResult prepare_flashforge_host(const PrinterHostRequest& reques
     return result;
 }
 
+FlashforgeDiscoveryResult discover_flashforge_hosts(int timeout_ms, int idle_timeout_ms,
+                                                    int max_retries)
+{
+    FlashforgeDiscoveryResult result;
+    try {
+        std::vector<Slic3r::FlashforgeDiscoveredPrinter> discovered;
+        wxString message;
+        result.ok = Slic3r::Flashforge::discover_printers(
+            discovered, message, timeout_ms, idle_timeout_ms, max_retries);
+        if (!result.ok) {
+            result.message = message.utf8();
+            if (result.message.empty())
+                result.message = "No Flashforge printers were discovered on the server's local network.";
+            return result;
+        }
+        result.printers.reserve(discovered.size());
+        for (auto& printer : discovered) {
+            FlashforgeDiscoveredHost host;
+            host.name = std::move(printer.name);
+            host.serial_number = std::move(printer.serial_number);
+            host.endpoint = "http://" + printer.ip_address;
+            result.printers.push_back(std::move(host));
+        }
+        if (result.printers.empty()) {
+            result.ok = false;
+            result.message = "No Flashforge printers were discovered on the server's local network.";
+            return result;
+        }
+        result.message = result.printers.size() == 1
+                             ? "One Flashforge printer was discovered."
+                             : std::to_string(result.printers.size()) + " Flashforge printers were discovered.";
+    } catch (const std::exception& error) {
+        result.ok = false;
+        result.message = error.what();
+    } catch (...) {
+        result.ok = false;
+        result.message = "Flashforge discovery failed.";
+    }
+    return result;
+}
+
+bool parse_flashforge_discovery_response(const std::vector<unsigned char>& response,
+                                         const std::string& ip_address,
+                                         FlashforgeDiscoveredHost& host)
+{
+    Slic3r::FlashforgeDiscoveredPrinter parsed;
+    if (!Slic3r::Flashforge::parse_discovery_response(response, ip_address, parsed))
+        return false;
+    host.name = std::move(parsed.name);
+    host.serial_number = std::move(parsed.serial_number);
+    host.endpoint = "http://" + parsed.ip_address;
+    return true;
+}
+
 bool flashforge_slot_matches_filament(const FlashforgeSlotInfo& slot, const FlashforgeFilamentInfo& filament)
 {
     return flashforge_slot_matches(slot, filament);
@@ -562,6 +616,55 @@ void FlashforgePrepareJob::cancel_and_wait()
 }
 
 bool FlashforgePrepareJob::running() const
+{
+    return m_running.load(std::memory_order_acquire);
+}
+
+FlashforgeDiscoveryJob::FlashforgeDiscoveryJob() = default;
+
+FlashforgeDiscoveryJob::~FlashforgeDiscoveryJob()
+{
+    cancel_and_wait();
+}
+
+bool FlashforgeDiscoveryJob::start(CompleteCallback complete)
+{
+    std::lock_guard lock(m_worker_mutex);
+    if (m_running.load(std::memory_order_acquire))
+        return false;
+    if (m_worker.joinable())
+        m_worker.join();
+
+    m_canceled.store(false, std::memory_order_release);
+    m_running.store(true, std::memory_order_release);
+    m_worker = std::thread([this, complete = std::move(complete)]() mutable {
+        FlashforgeDiscoveryResult result;
+        if (m_canceled.load(std::memory_order_acquire)) {
+            result.message = "Flashforge printer discovery was canceled.";
+        } else {
+            result = discover_flashforge_hosts();
+        }
+        if (complete)
+            complete(std::move(result));
+        m_running.store(false, std::memory_order_release);
+    });
+    return true;
+}
+
+void FlashforgeDiscoveryJob::cancel()
+{
+    m_canceled.store(true, std::memory_order_release);
+}
+
+void FlashforgeDiscoveryJob::cancel_and_wait()
+{
+    cancel();
+    std::lock_guard lock(m_worker_mutex);
+    if (m_worker.joinable())
+        m_worker.join();
+}
+
+bool FlashforgeDiscoveryJob::running() const
 {
     return m_running.load(std::memory_order_acquire);
 }

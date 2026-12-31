@@ -61,6 +61,20 @@ struct FlashforgePrepareResult
     std::vector<FlashforgeFilamentInfo> filaments;
 };
 
+struct FlashforgeDiscoveredHost
+{
+    std::string name;
+    std::string serial_number;
+    std::string endpoint;
+};
+
+struct FlashforgeDiscoveryResult
+{
+    bool        ok{false};
+    std::string message;
+    std::vector<FlashforgeDiscoveredHost> printers;
+};
+
 struct FlashforgeUploadOptions
 {
     bool             leveling_before_print{true};
@@ -84,6 +98,12 @@ PrinterHostResult upload_printer_file(const PrinterHostRequest& request,
 FlashforgePrepareResult prepare_flashforge_host(const PrinterHostRequest& request,
                                                 const ProfileSelection& profiles,
                                                 const std::vector<std::uint32_t>& used_filaments = {});
+FlashforgeDiscoveryResult discover_flashforge_hosts(int timeout_ms = 3000,
+                                                    int idle_timeout_ms = 1000,
+                                                    int max_retries = 2);
+bool parse_flashforge_discovery_response(const std::vector<unsigned char>& response,
+                                         const std::string& ip_address,
+                                         FlashforgeDiscoveredHost& host);
 bool flashforge_slot_matches_filament(const FlashforgeSlotInfo& slot,
                                       const FlashforgeFilamentInfo& filament);
 std::vector<int> auto_assign_flashforge_slots(const std::vector<FlashforgeFilamentInfo>& filaments,
@@ -152,6 +172,29 @@ private:
     std::mutex         m_worker_mutex;
     std::atomic<bool>  m_running{false};
     std::atomic<bool>  m_canceled{false};
+};
+
+class FlashforgeDiscoveryJob
+{
+public:
+    using CompleteCallback = std::function<void(FlashforgeDiscoveryResult)>;
+
+    FlashforgeDiscoveryJob();
+    ~FlashforgeDiscoveryJob();
+
+    FlashforgeDiscoveryJob(const FlashforgeDiscoveryJob&) = delete;
+    FlashforgeDiscoveryJob& operator=(const FlashforgeDiscoveryJob&) = delete;
+
+    bool start(CompleteCallback complete);
+    void cancel();
+    void cancel_and_wait();
+    bool running() const;
+
+private:
+    std::thread       m_worker;
+    std::mutex        m_worker_mutex;
+    std::atomic<bool> m_running{false};
+    std::atomic<bool> m_canceled{false};
 };
 
 } // namespace orca::web

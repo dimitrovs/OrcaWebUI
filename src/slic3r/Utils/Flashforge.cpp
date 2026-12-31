@@ -80,7 +80,7 @@ std::string trim_null_terminated_ascii(const char* data, size_t len)
     return out;
 }
 
-bool parse_discovery_response(const std::vector<unsigned char>& response, const std::string& ip_address, FlashforgeDiscoveredPrinter& printer)
+bool parse_discovery_response_impl(const std::vector<unsigned char>& response, const std::string& ip_address, FlashforgeDiscoveredPrinter& printer)
 {
     if (response.size() < 0xC4)
         return false;
@@ -222,6 +222,13 @@ std::string sanitize_flashforge_filename(const std::string& filename, const std:
 
 } // namespace
 
+bool Flashforge::parse_discovery_response(const std::vector<unsigned char>& response,
+                                          const std::string& ip_address,
+                                          FlashforgeDiscoveredPrinter& printer)
+{
+    return parse_discovery_response_impl(response, ip_address, printer);
+}
+
 std::string flashforge_normalize_material(const std::string& material_name)
 {
     std::string normalized = boost::to_upper_copy(material_name);
@@ -346,7 +353,7 @@ bool Flashforge::discover_printers(std::vector<FlashforgeDiscoveredPrinter>& pri
                 if (!ec) {
                     buffer.resize(received);
                     FlashforgeDiscoveredPrinter printer;
-                    if (parse_discovery_response(buffer, remote_endpoint.address().to_string(), printer)) {
+                    if (parse_discovery_response_impl(buffer, remote_endpoint.address().to_string(), printer)) {
                         by_ip[printer.ip_address] = std::move(printer);
                         last_reply               = std::chrono::steady_clock::now();
                     }

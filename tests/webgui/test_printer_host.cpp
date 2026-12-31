@@ -19,6 +19,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -643,6 +644,27 @@ TEST_CASE("Flashforge local API uses upstream test and upload", "[WebGuiPrinter]
     CHECK(requests[1].body.find("G28") != std::string::npos);
     std::error_code error;
     std::filesystem::remove(gcode, error);
+}
+
+TEST_CASE("Flashforge LAN discovery parses native printer replies", "[WebGuiPrinter]")
+{
+    std::vector<unsigned char> response(0xC4, '\0');
+    const char* name = "Adventurer 5M Pro";
+    const char* serial = "FF-SERIAL";
+    std::memcpy(response.data(), name, std::strlen(name));
+    std::memcpy(response.data() + 0x92, serial, std::strlen(serial));
+
+    orca::web::FlashforgeDiscoveredHost host;
+    REQUIRE(orca::web::parse_flashforge_discovery_response(response, "192.168.1.42", host));
+    CHECK(host.name == name);
+    CHECK(host.serial_number == serial);
+    CHECK(host.endpoint == "http://192.168.1.42");
+
+    CHECK_FALSE(orca::web::parse_flashforge_discovery_response(
+        std::vector<unsigned char>(0x20, '\0'), "192.168.1.42", host));
+    std::vector<unsigned char> empty_name(0xC4, '\0');
+    CHECK_FALSE(orca::web::parse_flashforge_discovery_response(
+        empty_name, "192.168.1.42", host));
 }
 
 TEST_CASE("Flashforge material planning matches native send dialog", "[WebGuiPrinter]")

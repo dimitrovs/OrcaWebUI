@@ -10105,6 +10105,15 @@ DevicePanel::DevicePanel(SessionStore& store, ProjectSettings& project_settings,
         m_flashforge_filaments.clear();
         m_flashforge_slots.clear();
         m_flashforge_assignments.clear();
+        m_flashforge_discovered.clear();
+        if (m_flashforge_discovered_combo) {
+            m_flashforge_discovered_combo->clear();
+            m_flashforge_discovered_combo->addItem("No discovered printers");
+            m_flashforge_discovered_combo->setHidden(true);
+        }
+        if (m_flashforge_discovery_status)
+            m_flashforge_discovery_status->setText(
+                "Discovery runs on the server's local network and does not contact any printer from the browser.");
         if (m_flashforge_mapping_host) {
             m_flashforge_mapping_host->clear();
             m_flashforge_mapping_host->setHidden(true);
@@ -10167,6 +10176,20 @@ DevicePanel::DevicePanel(SessionStore& store, ProjectSettings& project_settings,
     add_text(*m_flashforge_options,
              "These options are sent through the server-side Flashforge client when both a serial number and access code are configured.",
              "muted-copy");
+    m_flashforge_discover_button = m_flashforge_options->addNew<Wt::WPushButton>("Discover FlashForge printers");
+    m_flashforge_discover_button->addStyleClass("button button-secondary device-flashforge-discover");
+    m_flashforge_discover_button->clicked().connect([this]() { discover_flashforge(); });
+    m_flashforge_discovered_combo = m_flashforge_options->addNew<Wt::WComboBox>();
+    m_flashforge_discovered_combo->addStyleClass("profile-combo device-flashforge-discovered");
+    m_flashforge_discovered_combo->addItem("No discovered printers");
+    m_flashforge_discovered_combo->setHidden(true);
+    m_flashforge_discovered_combo->changed().connect([this]() {
+        select_flashforge_discovery(m_flashforge_discovered_combo->currentIndex());
+    });
+    m_flashforge_discovery_status = add_text(
+        *m_flashforge_options,
+        "Discovery runs on the server's local network and does not contact any printer from the browser.",
+        "muted-copy device-flashforge-discovery-status");
     m_flashforge_leveling = m_flashforge_options->addNew<Wt::WCheckBox>("Level bed before print");
     m_flashforge_leveling->addStyleClass("travel-toggle device-flashforge-option");
     m_flashforge_leveling->setChecked(saved.flashforge_leveling_before_print);
@@ -10427,9 +10450,11 @@ DevicePanel::~DevicePanel()
     m_alive->store(false, std::memory_order_release);
     m_printer_job.cancel_and_wait();
     m_flashforge_job.cancel_and_wait();
+    m_flashforge_discovery_job.cancel_and_wait();
     m_client_connection.disconnect();
     if (m_request != Request::none && m_request != Request::test_connection &&
-        m_request != Request::upload_gcode && m_request != Request::flashforge_prepare)
+        m_request != Request::upload_gcode && m_request != Request::flashforge_prepare &&
+        m_request != Request::flashforge_discovery)
         m_updates.release();
     m_client.abort();
 }
@@ -10651,6 +10676,124 @@ void DevicePanel::prepare_flashforge_upload(bool for_upload)
         set_busy(false);
         show_status(false, "Flashforge material request could not start", "Another printer backend request is running.");
     }
+}
+
+void DevicePanel::discover_flashforge()
+{
+    if (m_request != Request::none)
+        return;
+    if (m_settings.snapshot().host != PrinterHostType::flashforge) {
+        show_status(m_ready, "FlashForge discovery unavailable", "Select FlashForge as the printer host first.");
+        return;
+    }
+
+    m_request = Request::flashforge_discovery;
+    m_request_host = PrinterHostType::flashforge;
+    set_busy(true);
+    if (m_flashforge_discovery_status)
+        m_flashforge_discovery_status->setText(
+            "Searching the server's local network for FlashForge printers...");
+    show_status(false, "Discovering FlashForge printers",
+                "The server is broadcasting a discovery request; browsers never contact the printer.");
+    const std::string session_id = Wt::WApplication::instance()->sessionId();
+    const auto alive = m_alive;
+    auto* updates = &m_updates;
+    m_updates.acquire();
+    const bool started = m_flashforge_discovery_job.start(
+        [this, alive, session_id, updates](FlashforgeDiscoveryResult result) {
+            post_to_session(session_id, alive,
+                            [this, result = std::move(result)]() mutable {
+                                finish_flashforge_discovery(std::move(result));
+                            },
+                            [updates]() { updates->release(); });
+        });
+    if (!started) {
+        m_request = Request::none;
+        m_updates.release();
+        set_busy(false);
+        show_status(false, "FlashForge discovery could not start", "Another printer backend request is running.");
+    }
+}
+
+void DevicePanel::finish_flashforge_discovery(FlashforgeDiscoveryResult result)
+{
+    m_request = Request::none;
+    set_busy(false);
+    m_flashforge_discovered = result.printers;
+    if (!result.ok || m_flashforge_discovered.empty()) {
+        m_flashforge_discovered.clear();
+        if (m_flashforge_discovered_combo) {
+            m_flashforge_discovered_combo->clear();
+            m_flashforge_discovered_combo->addItem("No discovered printers");
+            m_flashforge_discovered_combo->setHidden(true);
+        }
+        if (m_flashforge_discovery_status)
+            m_flashforge_discovery_status->setText(result.message);
+        show_status(m_ready, m_ready ? "FlashForge printer already connected" : "No FlashForge printers found",
+                    result.message);
+        return;
+    }
+
+    if (m_flashforge_discovered_combo) {
+        m_flashforge_discovered_combo->clear();
+        m_flashforge_discovered_combo->addItem(
+            "Select discovered printer (" + std::to_string(m_flashforge_discovered.size()) + ")");
+        for (const FlashforgeDiscoveredHost& printer : m_flashforge_discovered)
+            m_flashforge_discovered_combo->addItem(
+                printer.name + (printer.serial_number.empty() ? std::string{} : " - " + printer.serial_number) +
+                " - " + printer.endpoint);
+        m_flashforge_discovered_combo->setHidden(false);
+        m_flashforge_discovered_combo->setCurrentIndex(m_flashforge_discovered.size() == 1 ? 1 : 0);
+    }
+    if (m_flashforge_discovery_status)
+        m_flashforge_discovery_status->setText(result.message + " Select a printer to fill its endpoint and serial number.");
+    if (m_flashforge_discovered.size() == 1)
+        select_flashforge_discovery(1);
+    else
+        show_status(false, "FlashForge printers discovered",
+                    "Select a discovered printer, then enter its local API access code and test the connection.");
+}
+
+void DevicePanel::select_flashforge_discovery(int index)
+{
+    if (index <= 0 || static_cast<std::size_t>(index) > m_flashforge_discovered.size())
+        return;
+    const FlashforgeDiscoveredHost& selected = m_flashforge_discovered[static_cast<std::size_t>(index - 1)];
+    if (m_endpoint)
+        m_endpoint->setText(selected.endpoint);
+    if (m_serial_number)
+        m_serial_number->setText(selected.serial_number);
+    PrinterConnection connection = m_settings.snapshot();
+    connection.host = PrinterHostType::flashforge;
+    connection.endpoint = selected.endpoint;
+    connection.serial_number = selected.serial_number;
+    connection.ready = false;
+    m_settings.set(std::move(connection));
+    if (m_persist_connection)
+        m_persist_connection();
+    m_ready = false;
+    m_flashforge_prepared = false;
+    m_flashforge_filaments.clear();
+    m_flashforge_slots.clear();
+    m_flashforge_assignments.clear();
+    if (m_flashforge_mapping_host) {
+        m_flashforge_mapping_host->clear();
+        m_flashforge_mapping_host->setHidden(true);
+    }
+    if (m_flashforge_ifs)
+        m_flashforge_ifs->disable();
+    if (m_flashforge_flow)
+        m_flashforge_flow->setHidden(true);
+    if (m_flashforge_status)
+        m_flashforge_status->setText(
+            "Test the connection, then read the printer material configuration before uploading.");
+    if (m_flashforge_discovery_status)
+        m_flashforge_discovery_status->setText(
+            selected.name + " selected. Enter its local API access code, then test the connection.");
+    show_status(false, "FlashForge printer selected",
+                selected.name + " at " + selected.endpoint +
+                    ". Enter the access code before testing the local API connection.");
+    update_print_actions();
 }
 
 void DevicePanel::finish_flashforge_preparation(FlashforgePrepareResult result, bool for_upload,
@@ -11699,7 +11842,7 @@ void DevicePanel::set_busy(bool busy)
                                        m_cancel_button,
                                        m_refresh_queue_button, m_start_queue_button, m_remove_queue_button,
                                        m_refresh_history_button, m_discover_webcam_button, m_refresh_webcam_button,
-                                       m_flashforge_refresh_button}) {
+                                       m_flashforge_refresh_button, m_flashforge_discover_button}) {
             if (button)
                 button->disable();
         }
@@ -11727,6 +11870,13 @@ void DevicePanel::update_print_actions()
     else
         m_refresh_button->disable();
     const PrinterConnection connection = m_settings.snapshot();
+    if (m_flashforge_discover_button) {
+        if (host_type == PrinterHostType::flashforge && m_request == Request::none &&
+            !m_flashforge_discovery_job.running())
+            m_flashforge_discover_button->enable();
+        else
+            m_flashforge_discover_button->disable();
+    }
     if (m_flashforge_refresh_button) {
         if (m_ready && host_type == PrinterHostType::flashforge &&
             !connection.serial_number.empty() && !connection.api_key.empty())
