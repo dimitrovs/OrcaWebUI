@@ -992,6 +992,37 @@ bool SessionStore::set_model_instance_arrangements(
     return true;
 }
 
+bool SessionStore::add_model_object_instances(std::uint64_t id, std::size_t object_index,
+                                              const std::vector<ModelInstanceState>& instances)
+{
+    if (instances.empty() || instances.size() > 8192 ||
+        !std::all_of(instances.begin(), instances.end(), valid_model_instance_arrangement))
+        return false;
+
+    std::lock_guard lock(m_mutex);
+    const auto model = std::find_if(m_models.begin(), m_models.end(), [id](const ModelFile& candidate) {
+        return candidate.id == id;
+    });
+    if (model == m_models.end() || object_index >= model->objects.size())
+        return false;
+    ModelObjectState& object = model->objects[object_index];
+    if (object.instances.empty() || object.instances.size() + instances.size() > 65535)
+        return false;
+
+    record_history();
+    object.instances.insert(object.instances.end(), instances.begin(), instances.end());
+    object.instance_count = static_cast<std::uint32_t>(object.instances.size());
+    object.visible = object.visible || std::any_of(instances.begin(), instances.end(),
+                                                  [](const ModelInstanceState& instance) { return instance.visible; });
+    object.printable = object.printable || std::any_of(instances.begin(), instances.end(),
+                                                      [](const ModelInstanceState& instance) { return instance.printable; });
+    model->visible = std::any_of(model->objects.begin(), model->objects.end(),
+                                 [](const ModelObjectState& candidate) { return candidate.visible; });
+    model->printable = std::any_of(model->objects.begin(), model->objects.end(),
+                                   [](const ModelObjectState& candidate) { return candidate.printable; });
+    return true;
+}
+
 bool SessionStore::rename_model_object(std::uint64_t id, std::size_t object_index, std::string name)
 {
     const std::string clean = clean_structure_name(name);

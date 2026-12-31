@@ -266,6 +266,8 @@ private:
     void redo_models();
     void arrange_models();
     void finish_model_arrange(std::uint64_t generation, ModelArrangeResult result);
+    void fill_bed();
+    void finish_model_fill_bed(std::uint64_t generation, ModelFillBedResult result);
     void place_selected_models(ModelPlacement placement);
     void move_selected_models(double x_mm, double y_mm);
     bool apply_selected_move(double x_mm, double y_mm, std::size_t& count);

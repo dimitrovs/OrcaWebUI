@@ -7,6 +7,7 @@
 #include "engine/ModelReplaceJob.hpp"
 #include "engine/ModelSimplifyJob.hpp"
 #include "engine/ModelSplitJob.hpp"
+#include "engine/ModelTransformEngine.hpp"
 #include "engine/ProfileCatalog.hpp"
 #include "engine/SliceJob.hpp"
 
@@ -119,6 +120,81 @@ TEST_CASE("Native arrangement places two real models on the selected plate", "[W
     CHECK(std::any_of(result.placements.begin(), result.placements.end(), [](const auto& placement) {
         return std::isfinite(placement.offset_x_mm) && std::isfinite(placement.offset_y_mm);
     }));
+}
+
+TEST_CASE("Native fill bed repeats a real model across the selected plate", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelArrangeJob::available());
+    TemporaryDirectory temporary;
+    store_cube(temporary.path / "fill-copy.stl", 25.0);
+    const orca::web::ModelFile input =
+        model_file(11, "fill-copy.stl", temporary.path / "fill-copy.stl");
+
+    const orca::web::ProfileCatalog& catalog = orca::web::load_profile_catalog();
+    REQUIRE(catalog.available());
+    orca::web::ModelFillBedRequest request;
+    request.plate_id = 1;
+    request.template_model_id = input.id;
+    request.profiles = orca::web::default_profile_selection(catalog);
+
+    orca::web::ModelArrangeJob job;
+    const auto result = run_job<orca::web::ModelFillBedResult>([&](auto complete) {
+        return job.start_fill_bed({input}, request, std::move(complete));
+    });
+    INFO(result.error);
+    REQUIRE(result.success);
+    REQUIRE(result.copies.size() >= 4);
+    CHECK(result.copies.size() <= 1024);
+    CHECK(std::all_of(result.copies.begin(), result.copies.end(), [&](const auto& placement) {
+        return placement.model_id == input.id && placement.object_index == 0 &&
+               std::isfinite(placement.offset_x_mm) && std::isfinite(placement.offset_y_mm) &&
+               std::isfinite(placement.rotation_z_degrees);
+    }));
+    CHECK(std::any_of(result.copies.begin(), result.copies.end(), [](const auto& placement) {
+        return std::abs(placement.offset_x_mm) > 0.1 || std::abs(placement.offset_y_mm) > 0.1;
+    }));
+
+    orca::web::ModelFile expanded = input;
+    orca::web::ModelObjectState object;
+    object.name = "fill-copy";
+    object.instances.push_back({true, true});
+    for (const auto& placement : result.copies)
+        object.instances.push_back({true, true, placement.offset_x_mm, placement.offset_y_mm,
+                                    placement.rotation_z_degrees});
+    object.instance_count = static_cast<std::uint32_t>(object.instances.size());
+    expanded.objects = {object};
+
+    Slic3r::Model native = load_native_model(input.stored_path);
+    orca::web::detail::apply_model_structure(native, expanded);
+    REQUIRE(native.objects.size() == 1);
+    REQUIRE(native.objects.front() != nullptr);
+    CHECK(native.objects.front()->instances.size() == result.copies.size() + 1);
+    CHECK(std::all_of(native.objects.front()->instances.begin(),
+                      native.objects.front()->instances.end(),
+                      [](const Slic3r::ModelInstance* instance) {
+                          return instance != nullptr && instance->printable;
+                      }));
+
+    orca::web::ModelFile sliced = input;
+    orca::web::ModelObjectState sliced_object;
+    sliced_object.name = "fill-copy";
+    sliced_object.instances.push_back({true, true});
+    const std::size_t bounded_copies = std::min<std::size_t>(4, result.copies.size());
+    for (std::size_t index = 0; index < bounded_copies; ++index) {
+        const auto& placement = result.copies[index];
+        sliced_object.instances.push_back({true, true, placement.offset_x_mm, placement.offset_y_mm,
+                                           placement.rotation_z_degrees});
+    }
+    sliced_object.instance_count = static_cast<std::uint32_t>(sliced_object.instances.size());
+    sliced.objects = {std::move(sliced_object)};
+    orca::web::SliceJob slice_job;
+    const auto sliced_result = run_job<orca::web::SliceResult>([&](auto complete) {
+        return slice_job.start({sliced}, temporary.path / "filled.gcode", request.profiles, {},
+                               std::move(complete));
+    });
+    INFO(sliced_result.error);
+    REQUIRE(sliced_result.success);
+    CHECK(sliced_result.statistics.gcode_bytes > 0);
 }
 
 TEST_CASE("Native plane cutting writes loadable pieces that can be sliced", "[WebGuiNativeModels]")

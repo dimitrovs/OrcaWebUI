@@ -2593,6 +2593,45 @@ TEST_CASE("Arranged instance offsets are atomic, undoable and stale slice output
     CHECK(duplicate->objects[0].instances[1].arrange_rotation_z_degrees == -45.0);
 }
 
+TEST_CASE("Filled-bed instances are atomic, undoable and stale slice output", "[WebGUI]")
+{
+    TemporaryDirectory temporary;
+    const auto upload = temporary.path / "upload.spool";
+    write_file(upload, "model bytes");
+    orca::web::SessionStore store(temporary.path / "session");
+    const auto imported = store.import_file(upload, "filled.stl");
+    REQUIRE(imported.ok());
+    const std::uint64_t id = imported.model->id;
+    const std::uint64_t plate_id = imported.model->plate_id;
+    REQUIRE(store.adopt_model_structure(
+        id, {{"Array", 1, true, true, {{"Body", "normal_part", true}}}}));
+
+    const std::uint64_t fingerprint = store.slice_fingerprint(plate_id);
+    const std::vector<orca::web::ModelInstanceState> copies{
+        {true, true, 10.0, 20.0, 30.0},
+        {true, true, -15.0, 5.0, -45.0},
+    };
+    REQUIRE(store.add_model_object_instances(id, 0, copies));
+    CHECK(store.slice_fingerprint(plate_id) != fingerprint);
+    auto expanded = store.models();
+    REQUIRE(expanded.front().objects[0].instances.size() == 3);
+    CHECK(expanded.front().objects[0].instance_count == 3);
+    CHECK(expanded.front().objects[0].instances.back().arrange_offset_x_mm == -15.0);
+    CHECK(expanded.front().objects[0].instances.back().arrange_rotation_z_degrees == -45.0);
+
+    CHECK_FALSE(store.add_model_object_instances(id, 0, {}));
+    CHECK_FALSE(store.add_model_object_instances(id, 99, copies));
+    CHECK_FALSE(store.add_model_object_instances(999, 0, copies));
+    CHECK_FALSE(store.add_model_object_instances(id, 0, {{true, true, 10001.0, 0.0, 0.0}}));
+
+    REQUIRE(store.undo());
+    CHECK(store.models().front().objects[0].instances.size() == 1);
+    CHECK(store.models().front().objects[0].instance_count == 1);
+    CHECK(store.slice_fingerprint(plate_id) == fingerprint);
+    REQUIRE(store.redo());
+    CHECK(store.models().front().objects[0].instances.size() == 3);
+}
+
 TEST_CASE("Variable layer profiles are bounded, undoable and stale slice output", "[WebGUI]")
 {
     TemporaryDirectory temporary;

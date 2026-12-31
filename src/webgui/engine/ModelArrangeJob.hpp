@@ -40,7 +40,32 @@ struct ModelArrangeResult
     std::vector<ModelArrangePlacement> placements;
 };
 
+struct ModelFillBedRequest
+{
+    std::uint64_t plate_id{0};
+    std::uint64_t template_model_id{0};
+    ProfileSelection profiles;
+    PlateSettings plate_settings;
+};
+
+struct ModelFillBedPlacement
+{
+    std::uint64_t model_id{0};
+    std::size_t   object_index{0};
+    double        offset_x_mm{0.0};
+    double        offset_y_mm{0.0};
+    double        rotation_z_degrees{0.0};
+};
+
+struct ModelFillBedResult
+{
+    bool success{false};
+    std::string error;
+    std::vector<ModelFillBedPlacement> copies;
+};
+
 using ModelArrangeCallback = std::function<void(ModelArrangeResult)>;
+using ModelFillBedCallback = std::function<void(ModelFillBedResult)>;
 
 class ModelArrangeJob
 {
@@ -55,6 +80,8 @@ public:
 
     bool start(const std::vector<ModelFile>& inputs, const ModelArrangeRequest& request,
                ModelArrangeCallback complete);
+    bool start_fill_bed(const std::vector<ModelFile>& inputs, const ModelFillBedRequest& request,
+                        ModelFillBedCallback complete);
     void cancel_and_wait();
     bool running() const;
 

@@ -413,6 +413,16 @@ scale, and axis mirroring to the complete selection as one validated undo step.
 Files referenced only by deleted or undone states remain in the session
 directory until the project is cleared.
 
+**Fill bed with copies** repeats the first printable instance of the single
+selected model across the free space of the active plate. OrcaSlicer's native
+arrangement engine keeps every existing printable instance on the plate fixed,
+packs up to 1024 additional copies, and returns their exact offsets and Z
+rotations. The appended instances enter model history as one undo step, feed
+preview, slicing, export and project state, and stale affected slice results
+through the normal fingerprint. The selected model and active plate must remain
+unchanged while the background worker runs, and locked plates reject the
+operation.
+
 The application frame translates the native global and object-list keyboard
 shortcuts through a browser key handler and a server-side command dispatcher.
 It handles project save, slicing, workspace switching, preferences, setting

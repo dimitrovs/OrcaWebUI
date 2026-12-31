@@ -145,6 +145,8 @@ public:
     bool set_model_instance_printable(std::uint64_t id, std::size_t object_index, std::size_t instance_index,
                                       bool printable);
     bool set_model_instance_arrangements(const std::vector<ModelInstanceArrangementUpdate>& updates);
+    bool add_model_object_instances(std::uint64_t id, std::size_t object_index,
+                                    const std::vector<ModelInstanceState>& instances);
     bool rename_model_object(std::uint64_t id, std::size_t object_index, std::string name);
     std::optional<NativeOverrideMap> model_object_config(std::uint64_t id, std::size_t object_index) const;
     bool set_model_object_config(std::uint64_t id, std::size_t object_index, NativeOverrideMap config);

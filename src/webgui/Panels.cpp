@@ -4769,6 +4769,132 @@ void PreparePanel::finish_model_arrange(std::uint64_t generation, ModelArrangeRe
     m_notify(m_model_arrange_status.c_str(), NoticeKind::success);
 }
 
+void PreparePanel::fill_bed()
+{
+    if (!ModelArrangeJob::available()) {
+        m_notify("Native bed filling is unavailable in this web build.", NoticeKind::error);
+        return;
+    }
+    if (m_model_arrange_running || m_model_arrange_job.running()) {
+        m_notify("Wait for the current arrangement to finish.", NoticeKind::information);
+        return;
+    }
+    if (m_selected_model_ids.size() != 1 || m_selected_model_id == 0) {
+        m_notify("Select exactly one model whose first printable instance should fill the bed.", NoticeKind::error);
+        return;
+    }
+
+    const std::uint64_t plate_id = m_store.active_plate_id();
+    const std::vector<ModelFile> models = m_store.models_for_plate(plate_id);
+    if (models.empty()) {
+        m_notify("Add at least one model before filling the build plate.", NoticeKind::error);
+        return;
+    }
+    const auto plates = m_store.plates();
+    const auto active = std::find_if(plates.begin(), plates.end(), [&](const ModelPlate& plate) {
+        return plate.id == plate_id;
+    });
+    if (active != plates.end() && active->settings.locked) {
+        m_notify("Unlock the build plate before filling it.", NoticeKind::error);
+        return;
+    }
+
+    ModelFillBedRequest request;
+    request.plate_id = plate_id;
+    request.template_model_id = m_selected_model_id;
+    request.profiles = m_settings.snapshot();
+    request.plate_settings = active == plates.end() ? PlateSettings{} : active->settings;
+
+    const std::uint64_t generation = ++m_model_arrange_generation;
+    m_model_arrange_plate_id = plate_id;
+    m_model_arrange_input_fingerprint = m_store.slice_fingerprint(plate_id);
+    m_model_arrange_running = true;
+    m_model_arrange_status = "Filling the build plate with copies of the selected model...";
+    m_model_arrange_status_kind = NoticeKind::information;
+
+    const std::string session_id = Wt::WApplication::instance()->sessionId();
+    const auto alive = m_alive;
+    auto* updates = &m_updates;
+    m_updates.acquire();
+    const bool started = m_model_arrange_job.start_fill_bed(
+        models, request,
+        [this, alive, session_id, generation, updates](ModelFillBedResult result) {
+            post_to_session(session_id, alive,
+                            [this, generation, result = std::move(result)]() mutable {
+                                finish_model_fill_bed(generation, std::move(result));
+                            },
+                            [updates]() { updates->release(); });
+        });
+    if (!started) {
+        m_updates.release();
+        m_model_arrange_running = false;
+        m_model_arrange_status = "A bed-filling job is already running.";
+        m_model_arrange_status_kind = NoticeKind::error;
+        refresh_models();
+        m_notify(m_model_arrange_status.c_str(), NoticeKind::error);
+        return;
+    }
+    refresh_models();
+}
+
+void PreparePanel::finish_model_fill_bed(std::uint64_t generation, ModelFillBedResult result)
+{
+    if (generation != m_model_arrange_generation)
+        return;
+    m_model_arrange_running = false;
+    if (!result.success || result.copies.empty()) {
+        m_model_arrange_status = result.error.empty() ? "No additional copies fit on the build plate." : result.error;
+        m_model_arrange_status_kind = NoticeKind::error;
+        refresh_models();
+        m_notify(m_model_arrange_status.c_str(), NoticeKind::error);
+        return;
+    }
+
+    const std::uint64_t active_plate = m_store.active_plate_id();
+    if (active_plate != m_model_arrange_plate_id ||
+        m_store.slice_fingerprint(active_plate) != m_model_arrange_input_fingerprint) {
+        m_model_arrange_status = "The model or plate changed while filling the bed. Fill it again.";
+        m_model_arrange_status_kind = NoticeKind::error;
+        refresh_models();
+        m_notify(m_model_arrange_status.c_str(), NoticeKind::error);
+        return;
+    }
+
+    const std::uint64_t model_id = result.copies.front().model_id;
+    const std::size_t object_index = result.copies.front().object_index;
+    std::vector<ModelInstanceState> instances;
+    instances.reserve(result.copies.size());
+    for (const ModelFillBedPlacement& placement : result.copies) {
+        if (placement.model_id != model_id || placement.object_index != object_index) {
+            m_model_arrange_status = "The filled placements do not identify one model object.";
+            m_model_arrange_status_kind = NoticeKind::error;
+            refresh_models();
+            m_notify(m_model_arrange_status.c_str(), NoticeKind::error);
+            return;
+        }
+        instances.push_back({true, true, placement.offset_x_mm, placement.offset_y_mm,
+                             placement.rotation_z_degrees});
+    }
+    if (!m_store.add_model_object_instances(model_id, object_index, instances)) {
+        m_model_arrange_status = "The filled-bed copies could not be added to the project.";
+        m_model_arrange_status_kind = NoticeKind::error;
+        refresh_models();
+        m_notify(m_model_arrange_status.c_str(), NoticeKind::error);
+        return;
+    }
+
+    m_model_arrange_plate_id = active_plate;
+    m_model_arrange_input_fingerprint = m_store.slice_fingerprint(active_plate);
+    m_model_arrange_status = instances.size() == 1
+                                 ? "Added 1 copy to fill the build plate."
+                                 : "Added " + std::to_string(instances.size()) +
+                                       " copies to fill the build plate.";
+    m_model_arrange_status_kind = NoticeKind::success;
+    refresh_models();
+    start_model_preview();
+    m_notify(m_model_arrange_status.c_str(), NoticeKind::success);
+}
+
 void PreparePanel::remove_selected_models()
 {
     if (m_selected_model_ids.empty()) {
@@ -7717,6 +7843,15 @@ void PreparePanel::refresh_models()
     arrange->addStyleClass("button button-secondary arrange-button");
     arrange->setEnabled(!m_model_arrange_running);
     arrange->clicked().connect([this]() { arrange_models(); });
+    auto* fill_bed_button = m_model_list->addNew<Wt::WPushButton>("Fill bed with copies");
+    fill_bed_button->addStyleClass("button button-secondary arrange-button fill-bed-button");
+    const bool can_fill_bed = !m_model_arrange_running && m_selected_model_ids.size() == 1 &&
+                              m_selected_model_id != 0;
+    fill_bed_button->setEnabled(can_fill_bed);
+    fill_bed_button->setToolTip(can_fill_bed
+                                    ? "Repeat the selected model's first printable instance across the available plate space."
+                                    : "Select exactly one model to fill the build plate with copies.");
+    fill_bed_button->clicked().connect([this]() { fill_bed(); });
     const bool show_arrange_status =
         !m_model_arrange_status.empty() &&
         (m_model_arrange_status_kind != NoticeKind::success ||

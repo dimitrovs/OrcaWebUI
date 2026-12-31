@@ -145,6 +145,13 @@ void apply_model_structure(Slic3r::Model& model, const ModelFile& input)
         if (object == nullptr)
             continue;
         const ModelObjectState* state = object_index < input.objects.size() ? &input.objects[object_index] : nullptr;
+        if (state != nullptr && state->instances.size() > object->instances.size()) {
+            if (object->instances.empty())
+                throw std::runtime_error("The model object has no base instance to repeat.");
+            while (object->instances.size() < state->instances.size())
+                object->add_instance(*object->instances.front());
+            object->invalidate_bounding_box();
+        }
         if (state != nullptr && !state->name.empty())
             object->name = state->name;
         if (state != nullptr && state->config_resolved)
