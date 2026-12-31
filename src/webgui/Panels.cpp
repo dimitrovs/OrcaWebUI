@@ -1178,6 +1178,7 @@ PreparePanel::PreparePanel(SessionStore& store, ProjectSettings& settings, WebPr
                            ModelArrangeJob& model_arrange_job,
                            ModelPaintJob& model_paint_job,
                            ModelReplaceJob& model_replace_job,
+                           TextEmbossJob& text_emboss_job,
                            NoticeCallback notify,
                            std::function<void(const ProfileSelection&)> persist_profile,
                            std::function<void()> project_changed)
@@ -1197,6 +1198,7 @@ PreparePanel::PreparePanel(SessionStore& store, ProjectSettings& settings, WebPr
       m_model_arrange_job(model_arrange_job),
       m_model_paint_job(model_paint_job),
       m_model_replace_job(model_replace_job),
+      m_text_emboss_job(text_emboss_job),
       m_notify(std::move(notify)),
       m_persist_profile(std::move(persist_profile)),
       m_project_changed(std::move(project_changed)),
@@ -1229,6 +1231,7 @@ PreparePanel::~PreparePanel()
     m_model_arrange_job.cancel_and_wait();
     m_model_paint_job.cancel_and_wait();
     m_model_replace_job.cancel_and_wait();
+    m_text_emboss_job.cancel_and_wait();
 }
 
 void PreparePanel::run_shortcut(ShortcutAction action)
@@ -1556,6 +1559,181 @@ void PreparePanel::create_upload_area(Wt::WContainerWidget* parent)
         m_notify("The selected file is larger than the server upload limit.", NoticeKind::error);
     });
     enable_model_drop(card, upload, upload_button);
+
+    auto* text_panel = add_container(*card, "text-emboss-panel");
+    add_text(*text_panel, "Text emboss", "paint-title");
+    add_text(*text_panel,
+             "Create a native editable text object from OrcaSlicer's bundled fonts.",
+             "muted-copy");
+    m_text_emboss_text = text_panel->addNew<Wt::WTextArea>();
+    m_text_emboss_text->addStyleClass("override-textarea text-emboss-text");
+    m_text_emboss_text->setRows(4);
+    m_text_emboss_text->setColumns(20);
+    m_text_emboss_text->setPlaceholderText("Text to emboss (newlines create multiple lines)");
+    m_text_emboss_text->setAttributeValue("aria-label", "Text to emboss");
+
+    auto* font_row = add_container(*text_panel, "text-emboss-row");
+    add_text(*font_row, "Font", "override-label");
+    m_text_emboss_font = font_row->addNew<Wt::WComboBox>();
+    m_text_emboss_font->addStyleClass("profile-combo text-emboss-font");
+    m_text_emboss_font->setAttributeValue("aria-label", "Emboss font");
+    const std::vector<TextEmbossFont> text_fonts = TextEmbossJob::fonts();
+    for (const TextEmbossFont& font : text_fonts)
+        m_text_emboss_font->addItem(font.label);
+
+    auto* dimensions = add_container(*text_panel, "text-emboss-grid");
+    auto add_dimension = [&](const char* label, const char* value, const char* aria,
+                             Wt::WLineEdit*& input) {
+        auto* field = add_container(*dimensions, "text-emboss-field");
+        add_text(*field, label, "override-label");
+        input = field->addNew<Wt::WLineEdit>(value);
+        input->addStyleClass("transform-input");
+        input->setAttributeValue("aria-label", aria);
+    };
+    add_dimension("Height (mm)", "10", "Emboss text height in millimeters", m_text_emboss_height);
+    add_dimension("Depth (mm)", "2", "Emboss extrusion depth in millimeters", m_text_emboss_depth);
+    add_dimension("Rotation Z (deg)", "0", "Emboss rotation around Z in degrees", m_text_emboss_rotation);
+
+    m_text_emboss_button = text_panel->addNew<Wt::WPushButton>("Add text object");
+    m_text_emboss_button->addStyleClass("button button-secondary text-emboss-submit");
+    m_text_emboss_button->clicked().connect([this]() { submit_text_emboss(); });
+    const bool text_emboss_available = TextEmbossJob::available() && !text_fonts.empty();
+    m_text_emboss_status = add_text(*text_panel,
+                                    text_emboss_available
+                                        ? "The text is added to the active build plate."
+                                        : "Text emboss is unavailable in this standalone frontend.",
+                                    "muted-copy text-emboss-status");
+    if (!text_emboss_available)
+        m_text_emboss_button->disable();
+}
+
+void PreparePanel::submit_text_emboss()
+{
+    if (!TextEmbossJob::available()) {
+        m_notify("This web build does not include OrcaSlicer text emboss support.", NoticeKind::error);
+        return;
+    }
+    if (m_text_emboss_running || m_text_emboss_job.running()) {
+        m_notify("Wait for the current text operation to finish.", NoticeKind::information);
+        return;
+    }
+
+    double height = 0.0;
+    double depth = 0.0;
+    double rotation = 0.0;
+    if (!parse_decimal_in_range(m_text_emboss_height->text().toUTF8(), 0.5, 500.0, height)) {
+        m_notify("Text height must be between 0.5 and 500 mm.", NoticeKind::error);
+        return;
+    }
+    if (!parse_decimal_in_range(m_text_emboss_depth->text().toUTF8(), 0.1, 50.0, depth)) {
+        m_notify("Text depth must be between 0.1 and 50 mm.", NoticeKind::error);
+        return;
+    }
+    if (!parse_decimal_in_range(m_text_emboss_rotation->text().toUTF8(), 0.0, 360.0, rotation)) {
+        m_notify("Text rotation must be between 0 and 360 degrees.", NoticeKind::error);
+        return;
+    }
+
+    const auto fonts = TextEmbossJob::fonts();
+    const int font_index = m_text_emboss_font ? m_text_emboss_font->currentIndex() : -1;
+    if (font_index < 0 || static_cast<std::size_t>(font_index) >= fonts.size()) {
+        m_notify("The embedded font catalog is unavailable.", NoticeKind::error);
+        return;
+    }
+
+    const ProfileSelection selection = m_settings.snapshot();
+    const ProfileCatalog& catalog = load_profile_catalog(selection.vendor);
+    const auto printer = std::find_if(catalog.printers.begin(), catalog.printers.end(),
+                                      [&](const PrinterProfiles& candidate) {
+                                          return candidate.name == selection.printer;
+                                      });
+    if (printer == catalog.printers.end() || printer->printable_area.empty()) {
+        m_notify("Select a printer profile before adding an embossed text object.", NoticeKind::error);
+        return;
+    }
+    double minimum_x = printer->printable_area.front()[0];
+    double maximum_x = minimum_x;
+    double minimum_y = printer->printable_area.front()[1];
+    double maximum_y = minimum_y;
+    for (const auto& point : printer->printable_area) {
+        minimum_x = std::min(minimum_x, point[0]);
+        maximum_x = std::max(maximum_x, point[0]);
+        minimum_y = std::min(minimum_y, point[1]);
+        maximum_y = std::max(maximum_y, point[1]);
+    }
+
+    TextEmbossRequest request;
+    request.text = m_text_emboss_text->text().toUTF8();
+    request.font_id = fonts[static_cast<std::size_t>(font_index)].id;
+    request.height_mm = height;
+    request.depth_mm = depth;
+    request.rotation_z_degrees = rotation;
+    request.place_x_mm = (minimum_x + maximum_x) * 0.5;
+    request.place_y_mm = (minimum_y + maximum_y) * 0.5;
+
+    const std::uint64_t generation = ++m_text_emboss_generation;
+    m_text_emboss_running = true;
+    m_text_emboss_button->disable();
+    m_text_emboss_status->setText("Generating the native text geometry...");
+    m_notify("Creating the embossed text object.", NoticeKind::information);
+
+    const std::string session_id = Wt::WApplication::instance()->sessionId();
+    const auto alive = m_alive;
+    auto* updates = &m_updates;
+    m_updates.acquire();
+    const bool started = m_text_emboss_job.start(
+        request, m_store.root(), "text-" + std::to_string(generation),
+        [this, alive, session_id, generation, updates](TextEmbossResult result) {
+            post_to_session(session_id, alive,
+                            [this, generation, result = std::move(result)]() mutable {
+                                finish_text_emboss(generation, std::move(result));
+                            },
+                            [updates]() { updates->release(); });
+        });
+    if (!started) {
+        m_updates.release();
+        m_text_emboss_running = false;
+        m_text_emboss_button->enable();
+        m_text_emboss_status->setText("A text operation is already running.");
+        m_notify("A text operation is already running.", NoticeKind::error);
+    }
+}
+
+void PreparePanel::finish_text_emboss(std::uint64_t generation, TextEmbossResult result)
+{
+    if (generation != m_text_emboss_generation)
+        return;
+    m_text_emboss_running = false;
+    if (m_text_emboss_button)
+        m_text_emboss_button->enable();
+    if (!result.success) {
+        if (m_text_emboss_status)
+            m_text_emboss_status->setText(result.error);
+        m_notify(result.error.empty() ? "The text object could not be created." : result.error.c_str(),
+                 NoticeKind::error);
+        return;
+    }
+
+    ImportResult imported = m_store.import_file(result.path, result.client_name, ImportTransfer::move);
+    if (!imported.ok()) {
+        std::error_code cleanup_error;
+        std::filesystem::remove(result.path, cleanup_error);
+        const std::string error = "The embossed text model could not be added to the project: " +
+                                  SessionStore::error_message(imported.error);
+        if (m_text_emboss_status)
+            m_text_emboss_status->setText(error);
+        m_notify(error.c_str(), NoticeKind::error);
+        return;
+    }
+
+    const std::string message = "Added " + imported.model->client_name + " to the active build plate.";
+    if (m_text_emboss_status)
+        m_text_emboss_status->setText(message);
+    if (m_text_emboss_text)
+        m_text_emboss_text->setText("");
+    select_model(imported.model->id);
+    start_model_preview();
+    m_notify(message.c_str(), NoticeKind::success);
 }
 
 void PreparePanel::enable_model_drop(Wt::WContainerWidget* zone, Wt::WFileUpload* upload,

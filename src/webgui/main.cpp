@@ -91,6 +91,31 @@ std::filesystem::path resolve_i18n_dir(const char* executable)
     return {};
 }
 
+std::filesystem::path resolve_font_dir(const char* executable)
+{
+    std::error_code error;
+    const auto executable_path = std::filesystem::absolute(executable, error);
+    if (!error) {
+        const auto executable_dir = executable_path.parent_path();
+        const std::filesystem::path candidates[]{
+            executable_dir / "fonts",
+            executable_dir / "share" / "orcaslicer-web" / "fonts",
+            executable_dir.parent_path() / "share" / "orcaslicer-web" / "fonts",
+        };
+        for (const auto& candidate : candidates) {
+            error.clear();
+            if (std::filesystem::is_regular_file(candidate / "Sarabun-Medium.ttf", error) && !error)
+                return candidate;
+        }
+    }
+#ifdef ORCA_WEBGUI_FONT_DIR
+    const std::filesystem::path source_path = ORCA_WEBGUI_FONT_DIR;
+    if (std::filesystem::is_regular_file(source_path / "Sarabun-Medium.ttf", error) && !error)
+        return source_path;
+#endif
+    return {};
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -103,6 +128,14 @@ int main(int argc, char* argv[])
             _putenv_s("ORCA_WEB_I18N_DIR", i18n_dir.string().c_str());
 #else
             setenv("ORCA_WEB_I18N_DIR", i18n_dir.string().c_str(), 0);
+#endif
+        }
+        const std::filesystem::path font_dir = resolve_font_dir(argv[0]);
+        if (!font_dir.empty()) {
+#ifdef _WIN32
+            _putenv_s("ORCA_WEB_FONT_DIR", font_dir.string().c_str());
+#else
+            setenv("ORCA_WEB_FONT_DIR", font_dir.string().c_str(), 0);
 #endif
         }
         const std::filesystem::path docroot = resolve_docroot(argv[0]);

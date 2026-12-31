@@ -8,6 +8,7 @@
 #include "engine/ModelArrangeJob.hpp"
 #include "engine/ModelPaintJob.hpp"
 #include "engine/ModelReplaceJob.hpp"
+#include "engine/TextEmbossJob.hpp"
 #include "model/SliceBatchPlan.hpp"
 #include "model/SessionBackup.hpp"
 
@@ -140,6 +141,7 @@ private:
     ModelArrangeJob   m_model_arrange_job;
     ModelPaintJob     m_model_paint_job;
     ModelReplaceJob   m_model_replace_job;
+    TextEmbossJob     m_text_emboss_job;
     Wt::JSignal<std::string, bool> m_shortcut_signal;
     Workspace         m_workspace{Workspace::prepare};
     Wt::WContainerWidget* m_content{nullptr};

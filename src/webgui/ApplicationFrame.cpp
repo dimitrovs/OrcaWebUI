@@ -104,6 +104,7 @@ ApplicationFrame::~ApplicationFrame()
     m_model_arrange_job.cancel_and_wait();
     m_model_paint_job.cancel_and_wait();
     m_model_replace_job.cancel_and_wait();
+    m_text_emboss_job.cancel_and_wait();
 }
 
 void ApplicationFrame::create_header()
@@ -592,6 +593,7 @@ void ApplicationFrame::show_workspace(Workspace workspace)
         m_model_arrange_job.cancel_and_wait();
         m_model_paint_job.cancel_and_wait();
         m_model_replace_job.cancel_and_wait();
+        m_text_emboss_job.cancel_and_wait();
     }
     if (m_workspace != workspace && m_project_file_job.operation() == ProjectFileJob::Operation::inspect)
         m_project_file_job.cancel_and_wait();
@@ -616,7 +618,7 @@ void ApplicationFrame::show_workspace(Workspace workspace)
             m_store, m_project_settings, m_web_preferences, m_session_updates, m_project_file_job,
             m_model_preview_job, m_layer_height_profile_job, m_auto_orient_job, m_model_cut_job,
             m_model_simplify_job, m_model_boolean_job, m_model_split_job, m_model_repair_job,
-            m_model_arrange_job, m_model_paint_job, m_model_replace_job,
+            m_model_arrange_job, m_model_paint_job, m_model_replace_job, m_text_emboss_job,
             [this](const char* message, NoticeKind kind) { show_notice(message, kind); },
             [this](const ProfileSelection& profiles) { store_project_profiles(profiles); },
             [this]() {

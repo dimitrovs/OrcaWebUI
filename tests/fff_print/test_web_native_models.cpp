@@ -12,6 +12,7 @@
 #include "engine/ModelTransformEngine.hpp"
 #include "engine/ProfileCatalog.hpp"
 #include "engine/SliceJob.hpp"
+#include "engine/TextEmbossJob.hpp"
 
 #include <libslic3r/Format/STL.hpp>
 #include <libslic3r/Model.hpp>
@@ -92,6 +93,80 @@ Slic3r::Model load_native_model(const std::filesystem::path& path)
 }
 
 } // namespace
+
+TEST_CASE("Native text emboss creates an editable native text object", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::TextEmbossJob::available());
+    const std::vector<orca::web::TextEmbossFont> fonts = orca::web::TextEmbossJob::fonts();
+    REQUIRE_FALSE(fonts.empty());
+    const auto font = std::find_if(fonts.begin(), fonts.end(), [](const orca::web::TextEmbossFont& option) {
+        return option.id == "sarabun-medium";
+    });
+    REQUIRE(font != fonts.end());
+
+    TemporaryDirectory temporary;
+    orca::web::TextEmbossRequest request;
+    request.text = "Orca Web";
+    request.font_id = font->id;
+    request.height_mm = 12.0;
+    request.depth_mm = 1.6;
+    request.rotation_z_degrees = 15.0;
+    request.place_x_mm = 100.0;
+    request.place_y_mm = 80.0;
+
+    orca::web::TextEmbossJob job;
+    const auto result = run_job<orca::web::TextEmbossResult>([&](auto complete) {
+        return job.start(request, temporary.path, "text-test", std::move(complete));
+    });
+    INFO(result.error);
+    REQUIRE(result.success);
+    CHECK(result.bytes > 0);
+    CHECK(std::filesystem::file_size(result.path) == result.bytes);
+
+    Slic3r::Model native = load_native_model(result.path);
+    REQUIRE(native.objects.size() == 1);
+    Slic3r::ModelObject* object = native.objects.front();
+    REQUIRE(object->volumes.size() == 1);
+    REQUIRE(object->instances.size() == 1);
+    Slic3r::ModelVolume* volume = object->volumes.front();
+    REQUIRE(volume->is_text());
+    REQUIRE(volume->text_configuration.has_value());
+    CHECK(volume->text_configuration->text == "Orca Web");
+    CHECK(volume->text_configuration->style.prop.size_in_mm == 12.0f);
+    REQUIRE(volume->emboss_shape.has_value());
+    CHECK(std::abs(volume->emboss_shape->projection.depth - 1.6) < 0.01);
+    CHECK_FALSE(volume->mesh().its.indices.empty());
+
+    const Slic3r::BoundingBoxf3 bounds = volume->mesh().bounding_box();
+    CHECK(bounds.size().x() > 20.0);
+    CHECK(std::abs(bounds.size().z() - 1.6) < 0.05);
+    const Slic3r::Transform3d world = object->instances.front()->get_matrix() * volume->get_matrix();
+    const Slic3r::Vec3d world_center = world * bounds.center();
+    CHECK(std::abs(world_center.x() - request.place_x_mm) < 0.25);
+    CHECK(std::abs(world_center.y() - request.place_y_mm) < 0.25);
+    const Slic3r::BoundingBoxf3 world_bounds = volume->mesh().transformed_bounding_box(world);
+    CHECK(std::abs(world_bounds.min.z()) < 0.05);
+
+    orca::web::ModelFile generated = model_file(18, result.client_name.c_str(), result.path);
+    orca::web::ModelPreviewJob preview_job;
+    const auto preview = run_job<orca::web::ModelPreviewResult>([&](auto complete) {
+        return preview_job.start({generated}, std::move(complete));
+    });
+    INFO(preview.error);
+    REQUIRE(preview.success);
+    CHECK_FALSE(preview.data.triangle_sources.empty());
+
+    const orca::web::ProfileCatalog& catalog = orca::web::load_profile_catalog();
+    REQUIRE(catalog.available());
+    const orca::web::ProfileSelection profiles = orca::web::default_profile_selection(catalog);
+    orca::web::SliceJob slice_job;
+    const auto sliced = run_job<orca::web::SliceResult>([&](auto complete) {
+        return slice_job.start({generated}, temporary.path / "text.gcode", profiles, {}, std::move(complete));
+    });
+    INFO(sliced.error);
+    REQUIRE(sliced.success);
+    CHECK(sliced.statistics.gcode_bytes > 0);
+}
 
 TEST_CASE("Native arrangement places two real models on the selected plate", "[WebGuiNativeModels]")
 {

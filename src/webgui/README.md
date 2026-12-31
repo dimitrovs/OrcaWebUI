@@ -282,6 +282,19 @@ project reconstructs the primitive from its bounded `OWM10` descriptor. Removed
 primitives participate in undo, and an object must retain at least one model
 part.
 
+The Build plate card can also create a native text object. The background
+worker turns UTF-8 text into glyph outlines with OrcaSlicer's `text2vshapes()`
+and `union_with_delta()`, extrudes them with `polygons2model()`, and attaches
+the editable `TextConfiguration` and `EmbossShape` metadata before writing a
+standard BBS 3MF. Six bundled Latin, Korean and Simplified Chinese fonts are
+selectable, along with text height, extrusion depth and Z rotation. The new
+object is centered on the active printer's printable area, added as one
+undoable project step, and then follows the ordinary preview, transform,
+slicing, export and project-save paths. This first Wt implementation creates a
+standalone printable text object; placing text directly onto a selected model
+surface remains a later gizmo step. Installed builds place the fonts under
+`share/orcaslicer-web/fonts`; `ORCA_WEB_FONT_DIR` overrides that location.
+
 Plane cutting runs through the native `Slic3r::Cut` engine on a background
 worker. The object controls offer an X, Y or Z cutting plane positioned from 0
 to 100 percent between the selected object's minimum and maximum bounds, with

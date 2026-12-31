@@ -101,6 +101,9 @@ set(_webgui_engine_sources
     engine/ModelReplaceJob.cpp
     engine/ModelReplaceJob.hpp
     engine/ModelReplaceInternal.hpp
+    engine/TextEmbossJob.cpp
+    engine/TextEmbossJob.hpp
+    engine/TextEmbossInternal.hpp
 )
 if (TARGET libslic3r)
     list(APPEND _webgui_engine_sources
@@ -127,6 +130,7 @@ if (TARGET libslic3r)
         engine/ModelArrangeEngine.cpp
         engine/ModelPaintEngine.cpp
         engine/ModelReplaceEngine.cpp
+        engine/TextEmbossEngine.cpp
     )
 else ()
     list(APPEND _webgui_engine_sources
@@ -147,6 +151,7 @@ else ()
         engine/ModelArrangeUnavailable.cpp
         engine/ModelPaintUnavailable.cpp
         engine/ModelReplaceUnavailable.cpp
+        engine/TextEmbossUnavailable.cpp
     )
 endif ()
 
@@ -161,6 +166,7 @@ if (TARGET libslic3r)
     target_link_libraries(orcaslicer_webgui_engine PRIVATE libslic3r)
     target_compile_definitions(orcaslicer_webgui_engine PRIVATE
         ORCA_WEBGUI_PROFILE_DIR="${CMAKE_SOURCE_DIR}/resources/profiles"
+        ORCA_WEBGUI_FONT_DIR="${CMAKE_SOURCE_DIR}/resources/fonts"
     )
 endif ()
 
@@ -239,7 +245,10 @@ target_link_libraries(OrcaSlicerWeb PRIVATE
 )
 if (TARGET libslic3r)
     target_link_libraries(OrcaSlicerWeb PRIVATE libslic3r nanosvg orcaslicer_webgui_printers)
-    target_compile_definitions(OrcaSlicerWeb PRIVATE ORCA_WEBGUI_HAS_LIBSLIC3R=1)
+    target_compile_definitions(OrcaSlicerWeb PRIVATE
+        ORCA_WEBGUI_HAS_LIBSLIC3R=1
+        ORCA_WEBGUI_FONT_DIR="${CMAKE_SOURCE_DIR}/resources/fonts"
+    )
 endif ()
 
 if (CMAKE_CONFIGURATION_TYPES)
@@ -266,6 +275,10 @@ add_dependencies(OrcaSlicerWeb orcaslicer_webgui_assets)
 
 install(TARGETS OrcaSlicerWeb RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 install(DIRECTORY docroot/ DESTINATION share/orcaslicer-web/docroot)
+get_filename_component(_webgui_fonts_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../resources/fonts" ABSOLUTE)
+if (EXISTS "${_webgui_fonts_dir}")
+    install(DIRECTORY "${_webgui_fonts_dir}/" DESTINATION share/orcaslicer-web/fonts)
+endif ()
 if (EXISTS "${_webgui_i18n_dir}")
     install(DIRECTORY "${_webgui_i18n_dir}/" DESTINATION share/orcaslicer-web/i18n)
 endif ()

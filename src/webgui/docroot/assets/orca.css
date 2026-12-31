@@ -499,6 +499,51 @@ input {
     border-color: var(--accent);
 }
 
+.text-emboss-panel {
+    display: grid;
+    margin-top: 18px;
+    padding-top: 16px;
+    gap: 10px;
+    border-top: 1px solid var(--line-soft);
+}
+
+.text-emboss-text {
+    width: 100%;
+    min-height: 78px;
+    box-sizing: border-box;
+}
+
+.text-emboss-row {
+    display: flex;
+    align-items: end;
+    gap: 8px;
+}
+
+.text-emboss-row .profile-combo {
+    flex: 1;
+    min-width: 0;
+}
+
+.text-emboss-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.text-emboss-field {
+    display: grid;
+    min-width: 0;
+    gap: 4px;
+}
+
+.text-emboss-field .transform-input {
+    min-width: 0;
+}
+
+.text-emboss-submit {
+    justify-self: start;
+}
+
 .upload-card > .card-title {
     display: block;
     margin-bottom: 5px;
@@ -3162,5 +3207,9 @@ input {
 
     .primitive-editor-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .text-emboss-grid {
+        grid-template-columns: 1fr;
     }
 }

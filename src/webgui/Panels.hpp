@@ -25,6 +25,7 @@
 #include "engine/ModelArrangeJob.hpp"
 #include "engine/ModelPaintJob.hpp"
 #include "engine/ModelReplaceJob.hpp"
+#include "engine/TextEmbossJob.hpp"
 #include "SessionUpdates.hpp"
 #include "ModelViewport.hpp"
 
@@ -163,7 +164,7 @@ public:
                  ModelSimplifyJob& model_simplify_job, ModelBooleanJob& model_boolean_job,
                  ModelSplitJob& model_split_job, ModelRepairJob& model_repair_job,
                  ModelArrangeJob& model_arrange_job, ModelPaintJob& model_paint_job,
-                 ModelReplaceJob& model_replace_job,
+                 ModelReplaceJob& model_replace_job, TextEmbossJob& text_emboss_job,
                  NoticeCallback notify,
                  std::function<void(const ProfileSelection&)> persist_profile,
                  std::function<void()> project_changed);
@@ -230,6 +231,8 @@ private:
     };
 
     void create_upload_area(Wt::WContainerWidget* parent);
+    void submit_text_emboss();
+    void finish_text_emboss(std::uint64_t generation, TextEmbossResult result);
     void enable_model_drop(Wt::WContainerWidget* zone, Wt::WFileUpload* upload,
                            Wt::WPushButton* upload_button);
     void create_model_area(Wt::WContainerWidget* parent);
@@ -369,6 +372,7 @@ private:
     ModelArrangeJob&            m_model_arrange_job;
     ModelPaintJob&              m_model_paint_job;
     ModelReplaceJob&            m_model_replace_job;
+    TextEmbossJob&              m_text_emboss_job;
     NoticeCallback              m_notify;
     std::function<void(const ProfileSelection&)> m_persist_profile;
     std::function<void()>       m_project_changed;
@@ -494,6 +498,15 @@ private:
     std::vector<std::uint64_t>   m_selected_model_ids;
     std::uint64_t                m_preview_generation{0};
     std::vector<ModelFile>       m_pending_project_inspections;
+    std::uint64_t                m_text_emboss_generation{0};
+    bool                         m_text_emboss_running{false};
+    Wt::WTextArea*               m_text_emboss_text{nullptr};
+    Wt::WComboBox*               m_text_emboss_font{nullptr};
+    Wt::WLineEdit*               m_text_emboss_height{nullptr};
+    Wt::WLineEdit*               m_text_emboss_depth{nullptr};
+    Wt::WLineEdit*               m_text_emboss_rotation{nullptr};
+    Wt::WPushButton*             m_text_emboss_button{nullptr};
+    Wt::WText*                   m_text_emboss_status{nullptr};
     Wt::WFileUpload*            m_model_upload{nullptr};
     Wt::WPushButton*            m_model_upload_button{nullptr};
     Wt::WContainerWidget*       m_model_list{nullptr};
