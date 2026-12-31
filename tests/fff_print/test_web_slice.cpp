@@ -573,7 +573,7 @@ TEST_CASE("A web slice applies build plate settings", "[WebGuiSlice]")
     CHECK(gcode.find("; skirt_start_angle = 30") != std::string::npos);
     CHECK(gcode.find("; first_layer_print_sequence = 1") != std::string::npos);
     CHECK(gcode.find("; other_layers_print_sequence_nums = 1") != std::string::npos);
-    CHECK(gcode.find("; other_layers_print_sequence = 2 3 1") != std::string::npos);
+    CHECK(gcode.find("; other_layers_print_sequence = 2,3,1") != std::string::npos);
 }
 
 TEST_CASE("An object layer height override changes native slicing", "[WebGuiProfiles]")
@@ -594,6 +594,12 @@ TEST_CASE("An object layer height override changes native slicing", "[WebGuiProf
     REQUIRE(catalog.available());
     orca::web::ProfileSelection profiles = orca::web::default_profile_selection(catalog);
     profiles.overrides["layer_height"] = "0.2";
+    std::string profile_error;
+    const auto  resolved_profile = orca::web::detail::profile_config(profiles, profile_error);
+    INFO("printer=" << profiles.printer << " process=" << profiles.process << " filament=" << profiles.filament);
+    INFO("profile_error=" << profile_error << " nozzle=" << resolved_profile.opt_serialize("nozzle_diameter")
+                           << " line_width=" << resolved_profile.opt_serialize("line_width")
+                           << " layer_height=" << resolved_profile.opt_serialize("layer_height"));
 
     const auto slice = [&](const orca::web::ModelFile& model, const std::string& filename) {
         std::promise<orca::web::SliceResult> completed;
@@ -608,14 +614,16 @@ TEST_CASE("An object layer height override changes native slicing", "[WebGuiProf
     };
 
     const auto baseline = slice(input, "object-baseline.gcode");
+    INFO(baseline.error);
     REQUIRE(baseline.success);
     REQUIRE(baseline.toolpaths);
 
     orca::web::ModelObjectState object{"Cube", 1, true, true, {{"Shell", "normal_part", true}}};
     object.config_resolved = true;
-    object.config = {{"layer_height", "0.5"}};
+    object.config = {{"layer_height", "0.3"}};
     input.objects = {object};
     const auto overridden = slice(input, "object-overridden.gcode");
+    INFO(overridden.error);
     REQUIRE(overridden.success);
     REQUIRE(overridden.toolpaths);
     CHECK(overridden.toolpaths->max_layer < baseline.toolpaths->max_layer);
@@ -738,12 +746,14 @@ TEST_CASE("Native slicing uses a web object variable layer height profile", "[We
     };
 
     const auto baseline = slice(input, "varying-layers-baseline.gcode");
+    INFO(baseline.error);
     REQUIRE(baseline.success);
     REQUIRE(baseline.toolpaths);
 
     input.objects.front().layer_profile_resolved = true;
     input.objects.front().layer_height_profile = {0.0, 0.2, 0.2, 0.28, 9.72, 0.28, 10.0, 0.2};
     const auto variable = slice(input, "varying-layers-profile.gcode");
+    INFO(variable.error);
     REQUIRE(variable.success);
     REQUIRE(variable.toolpaths);
     CHECK(variable.toolpaths->max_layer < baseline.toolpaths->max_layer);
@@ -936,7 +946,7 @@ TEST_CASE("Multiple filament slots resolve with a manual extruder map", "[WebGui
     REQUIRE(filament_map != nullptr);
     REQUIRE(filament_map_mode != nullptr);
     REQUIRE(nozzle_temperatures != nullptr);
-    CHECK(filament_ids->values == process->filaments);
+    CHECK(filament_ids->values == orca::web::selected_filaments(selection));
     CHECK(filament_map->values == std::vector<int>({1, 2}));
     CHECK(filament_map_mode->value == Slic3r::FilamentMapMode::fmmManual);
     REQUIRE(nozzle_temperatures->values.size() >= 2);
@@ -955,12 +965,30 @@ TEST_CASE("Multiple filament slots resolve with a manual extruder map", "[WebGui
     const auto* flow_ratios = config.option<Slic3r::ConfigOptionFloats>("filament_flow_ratio");
     REQUIRE(nozzle_temperatures != nullptr);
     REQUIRE(flow_ratios != nullptr);
-    REQUIRE(nozzle_temperatures->values.size() >= 2);
-    REQUIRE(flow_ratios->values.size() >= 2);
-    CHECK(nozzle_temperatures->values[0] == 210);
-    CHECK(nozzle_temperatures->values[1] == 240);
-    CHECK_THAT(flow_ratios->values[0], Catch::Matchers::WithinAbs(0.9, 1e-9));
-    CHECK_THAT(flow_ratios->values[1], Catch::Matchers::WithinAbs(1.1, 1e-9));
+    INFO("filament_self_index=" << config.opt_serialize("filament_self_index"));
+    INFO("nozzle_temperature=" << nozzle_temperatures->serialize());
+    INFO("filament_flow_ratio=" << flow_ratios->serialize());
+    const auto* self_index = config.option<Slic3r::ConfigOptionInts>("filament_self_index");
+    REQUIRE(self_index != nullptr);
+    REQUIRE(self_index->values.size() == nozzle_temperatures->values.size());
+    REQUIRE(self_index->values.size() == flow_ratios->values.size());
+    std::array<bool, 2> saw_slot{};
+    for (std::size_t column = 0; column < self_index->values.size(); ++column) {
+        const int slot = self_index->values[column];
+        if (slot == 1) {
+            CHECK(nozzle_temperatures->values[column] == 210);
+            CHECK_THAT(flow_ratios->values[column], Catch::Matchers::WithinAbs(0.9, 1e-9));
+            saw_slot[0] = true;
+        } else if (slot == 2) {
+            CHECK(nozzle_temperatures->values[column] == 240);
+            CHECK_THAT(flow_ratios->values[column], Catch::Matchers::WithinAbs(1.1, 1e-9));
+            saw_slot[1] = true;
+        } else {
+            FAIL("Unexpected filament_self_index slot " << slot);
+        }
+    }
+    CHECK(saw_slot[0]);
+    CHECK(saw_slot[1]);
 
     selection.filament_overrides.resize(1);
     CHECK_FALSE(orca::web::profile_selection_valid(catalog, selection));
@@ -1312,7 +1340,8 @@ TEST_CASE("A web project archive preserves geometry and selected profiles", "[We
     Slic3r::Semver version;
     REQUIRE(Slic3r::load_bbs_3mf(save_result.project_path.string().c_str(), &native_config,
                                  &native_substitutions, &native_model, &native_plates, nullptr,
-                                 &is_bbl, &is_orca, &version));
+                                 &is_bbl, &is_orca, &version, nullptr,
+                                 Slic3r::LoadStrategy::LoadModel | Slic3r::LoadStrategy::LoadConfig));
     const auto* native_thickness = native_config.option<Slic3r::ConfigOptionFloat>("fuzzy_skin_thickness");
     const auto* native_support_walls = native_config.option<Slic3r::ConfigOptionInt>("tree_support_wall_count");
     REQUIRE(native_thickness != nullptr);
@@ -1477,24 +1506,41 @@ TEST_CASE("A web project round-trips multiple filament slots and extruder maps",
     bool is_orca = false;
     Slic3r::Semver version;
     REQUIRE(Slic3r::load_bbs_3mf(project_path.string().c_str(), &native_config, &substitutions, &native_model,
-                                 &native_plates, nullptr, &is_bbl, &is_orca, &version));
+                                 &native_plates, nullptr, &is_bbl, &is_orca, &version, nullptr,
+                                 Slic3r::LoadStrategy::LoadModel | Slic3r::LoadStrategy::LoadConfig));
     const auto* ids = native_config.option<Slic3r::ConfigOptionStrings>("filament_settings_id");
     const auto* map = native_config.option<Slic3r::ConfigOptionInts>("filament_map");
     const auto* mode = native_config.option<Slic3r::ConfigOptionEnum<Slic3r::FilamentMapMode>>("filament_map_mode");
     const auto* temperatures = native_config.option<Slic3r::ConfigOptionInts>("nozzle_temperature");
     const auto* flow_ratios = native_config.option<Slic3r::ConfigOptionFloats>("filament_flow_ratio");
+    const auto* self_index = native_config.option<Slic3r::ConfigOptionInts>("filament_self_index");
     REQUIRE(ids != nullptr);
     REQUIRE(map != nullptr);
     REQUIRE(mode != nullptr);
     REQUIRE(temperatures != nullptr);
     REQUIRE(flow_ratios != nullptr);
+    REQUIRE(self_index != nullptr);
     CHECK(ids->values.size() == 2);
     CHECK(map->values == std::vector<int>({1, 2}));
     CHECK(mode->value == Slic3r::FilamentMapMode::fmmManual);
-    CHECK(temperatures->values[0] == 210);
-    CHECK(temperatures->values[1] == 240);
-    CHECK_THAT(flow_ratios->values[0], Catch::Matchers::WithinAbs(0.9, 1e-9));
-    CHECK_THAT(flow_ratios->values[1], Catch::Matchers::WithinAbs(1.1, 1e-9));
+    REQUIRE(self_index->values.size() == temperatures->values.size());
+    REQUIRE(self_index->values.size() == flow_ratios->values.size());
+    std::array<bool, 2> saw_slot{};
+    for (std::size_t column = 0; column < self_index->values.size(); ++column) {
+        if (self_index->values[column] == 1) {
+            CHECK(temperatures->values[column] == 210);
+            CHECK_THAT(flow_ratios->values[column], Catch::Matchers::WithinAbs(0.9, 1e-9));
+            saw_slot[0] = true;
+        } else if (self_index->values[column] == 2) {
+            CHECK(temperatures->values[column] == 240);
+            CHECK_THAT(flow_ratios->values[column], Catch::Matchers::WithinAbs(1.1, 1e-9));
+            saw_slot[1] = true;
+        } else {
+            FAIL("Unexpected filament_self_index slot");
+        }
+    }
+    CHECK(saw_slot[0]);
+    CHECK(saw_slot[1]);
 }
 
 TEST_CASE("Automatic backup archives survive session rotation", "[WebGuiProject]")

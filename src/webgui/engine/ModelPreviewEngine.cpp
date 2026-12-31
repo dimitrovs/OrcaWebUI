@@ -230,7 +230,7 @@ ModelPreviewResult read_model_preview(const std::vector<ModelFile>& inputs,
         }
 
         for (const ModelFile& input : inputs) {
-            Slic3r::Model imported = Slic3r::Model::read_from_file(input.stored_path.string());
+            Slic3r::Model imported = read_model_file(input.stored_path.string());
             apply_model_primitives(imported, input);
             apply_model_transform(imported, input.transform);
             apply_model_structure(imported, input);

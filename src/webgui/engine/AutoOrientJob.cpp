@@ -1,6 +1,7 @@
 #include "AutoOrientJob.hpp"
 
 #include "AutoOrientInternal.hpp"
+#include "NativeEnvironment.hpp"
 
 #include <exception>
 #include <utility>
@@ -16,6 +17,7 @@ AutoOrientJob::~AutoOrientJob()
 
 bool AutoOrientJob::start(std::vector<AutoOrientMesh> meshes, AutoOrientCallback complete)
 {
+    detail::ensure_native_environment();
     std::lock_guard lock(m_worker_mutex);
     if (m_running.load(std::memory_order_acquire))
         return false;

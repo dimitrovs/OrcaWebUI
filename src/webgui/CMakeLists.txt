@@ -48,6 +48,7 @@ if (EXISTS "${_webgui_i18n_dir}")
 endif ()
 
 set(_webgui_engine_sources
+    engine/NativeEnvironment.hpp
     engine/SliceJob.cpp
     engine/SliceJob.hpp
     engine/SliceViewState.hpp
@@ -109,6 +110,7 @@ if (TARGET libslic3r)
         engine/ModelExportEngine.cpp
         engine/ModelTransformEngine.cpp
         engine/ModelTransformEngine.hpp
+        engine/NativeEnvironmentEngine.cpp
         engine/ToolpathPreview.cpp
         engine/ToolpathPreview.hpp
         engine/GCodeImportEngine.cpp
@@ -124,6 +126,7 @@ if (TARGET libslic3r)
     )
 else ()
     list(APPEND _webgui_engine_sources
+        engine/NativeEnvironmentUnavailable.cpp
         engine/SliceEngineUnavailable.cpp
         engine/ProfileCatalogUnavailable.cpp
         engine/ProjectFileUnavailable.cpp
@@ -168,6 +171,13 @@ add_executable(OrcaSlicerWeb
     Panels.cpp
     Panels.hpp
 )
+if (TARGET libslic3r)
+    # libslic3r_cgal uses AABBMesh from libslic3r while libslic3r links
+    # libslic3r_cgal. The desktop GUI incidentally pulls AABBMesh before
+    # libslic3r_cgal; keep the web executable independent of that link order.
+    target_sources(OrcaSlicerWeb PRIVATE ../libslic3r/AABBMesh.cpp)
+    target_include_directories(OrcaSlicerWeb PRIVATE ../libslic3r)
+endif ()
 target_include_directories(OrcaSlicerWeb PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(OrcaSlicerWeb PRIVATE cxx_std_17)
 target_compile_definitions(OrcaSlicerWeb PRIVATE
@@ -192,6 +202,10 @@ target_link_libraries(OrcaSlicerWeb PRIVATE
     Wt::HTTP
     Threads::Threads
 )
+if (TARGET libslic3r)
+    target_link_libraries(OrcaSlicerWeb PRIVATE libslic3r nanosvg)
+    target_compile_definitions(OrcaSlicerWeb PRIVATE ORCA_WEBGUI_HAS_LIBSLIC3R=1)
+endif ()
 
 if (CMAKE_CONFIGURATION_TYPES)
     set(_webgui_asset_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/docroot")

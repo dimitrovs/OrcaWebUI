@@ -1,6 +1,7 @@
 #include "ModelSimplifyJob.hpp"
 
 #include "ModelSimplifyInternal.hpp"
+#include "NativeEnvironment.hpp"
 
 #include <exception>
 #include <utility>
@@ -18,6 +19,7 @@ bool ModelSimplifyJob::start(const ModelFile& input, const ModelSimplifyRequest&
                              std::filesystem::path output_directory, std::string output_prefix,
                              ModelSimplifyCallback complete)
 {
+    detail::ensure_native_environment();
     std::lock_guard lock(m_worker_mutex);
     if (m_running.load(std::memory_order_acquire))
         return false;

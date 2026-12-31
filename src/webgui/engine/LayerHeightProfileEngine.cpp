@@ -72,7 +72,7 @@ LayerProfileResult read_layer_profile(const LayerProfileRequest& request)
         std::size_t target_index = 0;
         for (std::size_t input_index = 0; input_index < request.models.size(); ++input_index) {
             const ModelFile& input = request.models[input_index];
-            Slic3r::Model imported = Slic3r::Model::read_from_file(input.stored_path.string());
+            Slic3r::Model imported = read_model_file(input.stored_path.string());
             apply_model_primitives(imported, input);
             apply_model_transform(imported, input.transform);
             apply_model_structure(imported, input);

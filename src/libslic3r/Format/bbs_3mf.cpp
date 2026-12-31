@@ -2537,6 +2537,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 }
                 ModelInstance* inst =  obj->instances[inst_index];
                 inst->loaded_id = map_it->second.second;
+                current_plate_data->objects_and_instances.emplace_back(obj_index, inst_index);
                 map_it++;
             }
         }
@@ -3808,6 +3809,18 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             if (instance.instance != nullptr && instance.instance->get_object() != nullptr)
                 // apply the transform to the instance
                 _apply_transform(*instance.instance, instance.transform);
+        }
+
+        // ModelObject::printable gates every ModelInstance::is_printable() check.
+        // Build items carry the persisted printable flag on each instance, so
+        // synchronize the object-level flag after all build items are applied.
+        for (ModelObject* object : m_model->objects) {
+            if (object == nullptr)
+                continue;
+            object->printable = std::any_of(object->instances.begin(), object->instances.end(),
+                                            [](const ModelInstance* instance) {
+                                                return instance != nullptr && instance->printable;
+                                            });
         }
 
         return true;
@@ -9734,13 +9747,34 @@ private:
 bool load_bbs_3mf(const char* path, DynamicPrintConfig* config, ConfigSubstitutionContext* config_substitutions, Model* model, PlateDataPtrs* plate_data_list, std::vector<Preset*>* project_presets,
                     bool* is_bbl_3mf, bool* is_orca_3mf, Semver* file_version, Import3mfProgressFn proFn, LoadStrategy strategy, BBLProject *project, int plate_id)
 {
-    if (path == nullptr || config == nullptr || model == nullptr)
+    if (path == nullptr || config == nullptr || config_substitutions == nullptr || model == nullptr)
         return false;
+
+    // Model::read_from_archive() exposes the plate, embedded-preset and version
+    // outputs as optional, but the importer takes them by reference. Supply
+    // scratch storage so direct callers can omit those outputs safely.
+    PlateDataPtrs        ignored_plate_data;
+    std::vector<Preset*> ignored_project_presets;
+    Semver               ignored_file_version;
+    const bool own_plate_data = plate_data_list == nullptr;
+    const bool own_project_presets = project_presets == nullptr;
+    if (own_plate_data)
+        plate_data_list = &ignored_plate_data;
+    if (own_project_presets)
+        project_presets = &ignored_project_presets;
+    if (file_version == nullptr)
+        file_version = &ignored_file_version;
 
     // All import should use "C" locales for number formatting.
     CNumericLocalesSetter locales_setter;
     _BBS_3MF_Importer importer;
     bool res = importer.load_model_from_file(path, *model, *plate_data_list, *project_presets, *config, *config_substitutions, strategy, is_bbl_3mf, is_orca_3mf, *file_version, proFn, project, plate_id);
+    if (own_plate_data)
+        release_PlateData_list(ignored_plate_data);
+    if (own_project_presets) {
+        for (Preset* preset : ignored_project_presets)
+            delete preset;
+    }
     importer.log_errors();
     //BBS: remove legacy project logic currently
     //handle_legacy_project_loaded(importer.version(), *config);

@@ -136,6 +136,12 @@ if(ORCA_TOOLS)
     else()
         add_executable(OrcaSlicer_profile_validator dev-utils/OrcaSlicer_profile_validator.cpp)
     endif()
+    # libslic3r_cgal calls AABBMesh, which lives in libslic3r, while libslic3r
+    # links libslic3r_cgal. OrcaSlicer pulls AABBMesh through its GUI link
+    # graph; the profile validator does not, so include this one object
+    # directly to keep single-pass static linkers happy.
+    target_sources(OrcaSlicer_profile_validator PRIVATE libslic3r/AABBMesh.cpp)
+    target_include_directories(OrcaSlicer_profile_validator PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libslic3r)
     target_link_libraries(OrcaSlicer_profile_validator libslic3r boost_headeronly libcurl OpenSSL::SSL OpenSSL::Crypto)
     target_compile_definitions(OrcaSlicer_profile_validator PRIVATE -DBOOST_ALL_NO_LIB -DBOOST_USE_WINAPI_VERSION=0x602 -DBOOST_SYSTEM_USE_UTF8)
 endif()

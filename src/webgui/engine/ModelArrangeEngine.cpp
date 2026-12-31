@@ -120,7 +120,7 @@ ModelArrangeResult arrange_models(const std::vector<ModelFile>& inputs, const Mo
     for (std::size_t model_index = 0; model_index < inputs.size(); ++model_index) {
         Slic3r::Model model;
         try {
-            model = Slic3r::Model::read_from_file(inputs[model_index].stored_path.string());
+            model = read_model_file(inputs[model_index].stored_path.string());
         } catch (const std::exception& error) {
             return failure(std::string("A selected model could not be loaded for arrangement: ") + error.what());
         }

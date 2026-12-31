@@ -29,12 +29,24 @@ ProfileSelection default_profile_selection(const ProfileCatalog& catalog)
 {
     if (!catalog.available())
         return {};
-    const PrinterProfiles& printer = catalog.printers.front();
-    const ProcessProfiles& process = printer.processes.front();
+    const PrinterProfiles* printer = &catalog.printers.front();
+    for (const PrinterProfiles& candidate : catalog.printers) {
+        if (candidate.name.find("0.4 nozzle") != std::string::npos) {
+            printer = &candidate;
+            break;
+        }
+    }
+    const ProcessProfiles* process = &printer->processes.front();
+    for (const ProcessProfiles& candidate : printer->processes) {
+        if (candidate.name.find("0.20mm Standard") != std::string::npos) {
+            process = &candidate;
+            break;
+        }
+    }
     return {
-        printer.name,
-        process.name,
-        process.filaments.front(),
+        printer->name,
+        process->name,
+        process->filaments.front(),
         catalog.vendor,
         {},
         {},

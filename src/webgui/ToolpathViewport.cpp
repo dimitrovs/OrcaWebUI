@@ -131,7 +131,8 @@ ToolpathViewport::ToolpathViewport(std::shared_ptr<const ToolpathPreviewData> da
     addStyleClass("model-viewport toolpath-viewport");
     resize(760, 480);
     addJavaScriptMatrix4(m_camera_matrix);
-    setAlternativeContent(std::make_unique<Wt::WText>("WebGL is required to show toolpaths."));
+    setAlternativeContent(std::make_unique<Wt::WText>("WebGL is required to show toolpaths.",
+                                                        Wt::TextFormat::Plain));
 }
 
 void ToolpathViewport::initializeGL()

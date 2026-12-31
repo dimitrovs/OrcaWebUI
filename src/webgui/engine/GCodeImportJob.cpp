@@ -1,6 +1,7 @@
 #include "GCodeImportJob.hpp"
 
 #include "GCodeImportInternal.hpp"
+#include "NativeEnvironment.hpp"
 
 #include <exception>
 #include <utility>
@@ -16,6 +17,7 @@ GCodeImportJob::~GCodeImportJob()
 
 bool GCodeImportJob::start(const std::filesystem::path& path, GCodeImportCallback complete)
 {
+    detail::ensure_native_environment();
     std::lock_guard lock(m_worker_mutex);
     if (m_running.load(std::memory_order_acquire))
         return false;

@@ -85,7 +85,7 @@ SliceResult slice_files(const std::vector<ModelFile>& inputs,
         Slic3r::Model model;
         bool has_explicit_transform = false;
         for (std::size_t index = 0; index < inputs.size(); ++index) {
-            Slic3r::Model imported = Slic3r::Model::read_from_file(inputs[index].stored_path.string());
+            Slic3r::Model imported = read_model_file(inputs[index].stored_path.string());
             apply_model_primitives(imported, inputs[index]);
             apply_model_transform(imported, inputs[index].transform);
             apply_model_structure(imported, inputs[index]);

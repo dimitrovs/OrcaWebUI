@@ -151,7 +151,8 @@ ModelViewport::ModelViewport(std::shared_ptr<const ModelPreviewData> data, std::
     addJavaScriptMatrix4(m_camera_matrix);
     addJavaScriptMatrix4(m_projection_js);
     addJavaScriptMatrix4(m_model_matrix);
-    setAlternativeContent(std::make_unique<Wt::WText>("WebGL is required to show the 3D model."));
+    setAlternativeContent(std::make_unique<Wt::WText>("WebGL is required to show the 3D model.",
+                                                        Wt::TextFormat::Plain));
     m_pick_signal.connect([this](std::string camera, int x, int y, int additive) {
         if (!m_data || !m_pick_callback)
             return;

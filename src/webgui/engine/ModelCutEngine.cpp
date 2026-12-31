@@ -141,7 +141,7 @@ ModelCutResult cut_model(const ModelFile& input, const ModelCutRequest& request,
     if (!std::isfinite(request.position) || request.position < 0.0 || request.position > 1.0)
         return failure("Cut plane position must be between 0 and 100 percent.");
 
-    Slic3r::Model model = Slic3r::Model::read_from_file(input.stored_path.string());
+    Slic3r::Model model = read_model_file(input.stored_path.string());
     if (model.objects.empty())
         return failure("The selected file does not contain a printable object.");
     apply_model_primitives(model, input);

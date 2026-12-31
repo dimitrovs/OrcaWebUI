@@ -1,6 +1,7 @@
 #include "ModelBooleanJob.hpp"
 
 #include "ModelBooleanInternal.hpp"
+#include "NativeEnvironment.hpp"
 
 #include <exception>
 #include <utility>
@@ -18,6 +19,7 @@ bool ModelBooleanJob::start(const ModelFile& source, const ModelFile& tool, cons
                             std::filesystem::path output_directory, std::string output_prefix,
                             ModelBooleanCallback complete)
 {
+    detail::ensure_native_environment();
     std::lock_guard lock(m_worker_mutex);
     if (m_running.load(std::memory_order_acquire))
         return false;

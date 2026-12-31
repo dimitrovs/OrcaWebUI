@@ -1,6 +1,7 @@
 #include "ModelArrangeJob.hpp"
 
 #include "ModelArrangeInternal.hpp"
+#include "NativeEnvironment.hpp"
 
 #include <exception>
 #include <utility>
@@ -17,6 +18,7 @@ ModelArrangeJob::~ModelArrangeJob()
 bool ModelArrangeJob::start(const std::vector<ModelFile>& inputs, const ModelArrangeRequest& request,
                             ModelArrangeCallback complete)
 {
+    detail::ensure_native_environment();
     std::lock_guard lock(m_worker_mutex);
     if (m_running.load(std::memory_order_acquire))
         return false;

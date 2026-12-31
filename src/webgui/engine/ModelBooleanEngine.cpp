@@ -77,7 +77,7 @@ ModelBooleanResult failure(std::string message)
 
 Slic3r::Model load_model(const ModelFile& input)
 {
-    Slic3r::Model model = Slic3r::Model::read_from_file(input.stored_path.string());
+    Slic3r::Model model = read_model_file(input.stored_path.string());
     apply_model_primitives(model, input);
     apply_model_transform(model, input.transform);
     apply_model_structure(model, input);

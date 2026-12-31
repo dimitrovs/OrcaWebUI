@@ -13,6 +13,14 @@
 #include <string_view>
 
 namespace orca::web::detail {
+
+Slic3r::Model read_model_file(const std::string& path)
+{
+    return Slic3r::Model::read_from_file(
+        path, nullptr, nullptr,
+        Slic3r::LoadStrategy::AddDefaultInstances | Slic3r::LoadStrategy::LoadModel);
+}
+
 namespace {
 
 void apply_model_config(Slic3r::ModelConfig& target, const NativeOverrideMap& config)

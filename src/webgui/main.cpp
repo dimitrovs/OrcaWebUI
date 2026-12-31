@@ -1,4 +1,15 @@
+#ifdef ORCA_WEBGUI_HAS_LIBSLIC3R
+// libslic3r's SVG/emboss objects use the header-only nanosvg implementation.
+// Define it before any libslic3r header can include nanosvg.h without the
+// implementation macro, matching the profile validator and test mains.
+#define NANOSVG_IMPLEMENTATION
+#include <nanosvg/nanosvg.h>
+#define NANOSVGRAST_IMPLEMENTATION
+#include <nanosvg/nanosvgrast.h>
+#endif
+
 #include "ApplicationFrame.hpp"
+#include "engine/NativeEnvironment.hpp"
 
 #include <Wt/WApplication.h>
 #include <Wt/WLink.h>
@@ -85,6 +96,7 @@ std::filesystem::path resolve_i18n_dir(const char* executable)
 int main(int argc, char* argv[])
 {
     try {
+        orca::web::detail::ensure_native_environment();
         const std::filesystem::path i18n_dir = resolve_i18n_dir(argv[0]);
         if (!i18n_dir.empty()) {
 #ifdef _WIN32

@@ -78,7 +78,7 @@ ModelReplaceResult replace_model(const ModelFile& input, const ModelReplaceReque
 
     Slic3r::Model model;
     try {
-        model = Slic3r::Model::read_from_file(input.stored_path.string());
+        model = read_model_file(input.stored_path.string());
     } catch (const std::exception&) {
         return failure("The selected model file could not be loaded for replacement.");
     }

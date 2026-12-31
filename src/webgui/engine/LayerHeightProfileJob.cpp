@@ -1,6 +1,7 @@
 #include "LayerHeightProfileJob.hpp"
 
 #include "LayerHeightProfileInternal.hpp"
+#include "NativeEnvironment.hpp"
 
 #include <exception>
 #include <utility>
@@ -16,6 +17,7 @@ LayerHeightProfileJob::~LayerHeightProfileJob()
 
 bool LayerHeightProfileJob::start(LayerProfileRequest request, LayerProfileCallback complete)
 {
+    detail::ensure_native_environment();
     std::lock_guard lock(m_worker_mutex);
     if (m_running.load(std::memory_order_acquire))
         return false;

@@ -1,0 +1,303 @@
+#include "test_helpers.hpp"
+
+#include "engine/ModelArrangeJob.hpp"
+#include "engine/ModelBooleanJob.hpp"
+#include "engine/ModelCutJob.hpp"
+#include "engine/ModelRepairJob.hpp"
+#include "engine/ModelReplaceJob.hpp"
+#include "engine/ModelSimplifyJob.hpp"
+#include "engine/ModelSplitJob.hpp"
+#include "engine/ProfileCatalog.hpp"
+#include "engine/SliceJob.hpp"
+
+#include <libslic3r/Format/STL.hpp>
+#include <libslic3r/Model.hpp>
+#include <libslic3r/TriangleMesh.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <future>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+class TemporaryDirectory
+{
+public:
+    TemporaryDirectory()
+    {
+        static std::atomic<unsigned> next{1};
+        path = std::filesystem::temp_directory_path() /
+               ("orcaslicer-web-model-test-" + std::to_string(next.fetch_add(1)));
+        std::filesystem::create_directories(path);
+    }
+
+    ~TemporaryDirectory()
+    {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+
+    std::filesystem::path path;
+};
+
+template<typename Result, typename Starter>
+Result run_job(Starter&& starter)
+{
+    std::promise<Result> completion;
+    auto future = completion.get_future();
+    REQUIRE(starter([&completion](Result result) { completion.set_value(std::move(result)); }));
+    REQUIRE(future.wait_for(std::chrono::seconds(60)) == std::future_status::ready);
+    return future.get();
+}
+
+void store_cube(const std::filesystem::path& path, double size, float offset_x = 0.0f,
+                float offset_y = 0.0f, float offset_z = 0.0f)
+{
+    Slic3r::TriangleMesh mesh = Slic3r::Test::cube(size);
+    if (offset_x != 0.0f || offset_y != 0.0f || offset_z != 0.0f)
+        mesh.translate({offset_x, offset_y, offset_z});
+    REQUIRE(Slic3r::store_stl(path.string().c_str(), &mesh, true));
+}
+
+orca::web::ModelFile model_file(std::uint64_t id, const char* name, const std::filesystem::path& path,
+                                std::uint64_t plate_id = 1)
+{
+    orca::web::ModelFile file;
+    file.id = id;
+    file.client_name = name;
+    file.media_type = "model/stl";
+    file.stored_path = path;
+    file.size_bytes = std::filesystem::file_size(path);
+    file.plate_id = plate_id;
+    return file;
+}
+
+Slic3r::Model load_native_model(const std::filesystem::path& path)
+{
+    return Slic3r::Model::read_from_file(
+        path.string(), nullptr, nullptr,
+        Slic3r::LoadStrategy::LoadModel | Slic3r::LoadStrategy::AddDefaultInstances);
+}
+
+} // namespace
+
+TEST_CASE("Native arrangement places two real models on the selected plate", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelArrangeJob::available());
+    TemporaryDirectory temporary;
+    store_cube(temporary.path / "first.stl", 10.0);
+    store_cube(temporary.path / "second.stl", 10.0);
+    const orca::web::ModelFile first =
+        model_file(1, "first.stl", temporary.path / "first.stl");
+    const orca::web::ModelFile second =
+        model_file(2, "second.stl", temporary.path / "second.stl");
+
+    const orca::web::ProfileCatalog& catalog = orca::web::load_profile_catalog();
+    REQUIRE(catalog.available());
+    orca::web::ModelArrangeRequest request;
+    request.plate_id = 1;
+    request.model_ids = {1, 2};
+    request.profiles = orca::web::default_profile_selection(catalog);
+
+    orca::web::ModelArrangeJob job;
+    const auto result = run_job<orca::web::ModelArrangeResult>(
+        [&](auto complete) { return job.start({first, second}, request, std::move(complete)); });
+    INFO(result.error);
+    REQUIRE(result.success);
+    REQUIRE(result.placements.size() == 2);
+    CHECK(std::all_of(result.placements.begin(), result.placements.end(), [](const auto& placement) {
+        return placement.model_id == 1 || placement.model_id == 2;
+    }));
+    CHECK(std::any_of(result.placements.begin(), result.placements.end(), [](const auto& placement) {
+        return std::isfinite(placement.offset_x_mm) && std::isfinite(placement.offset_y_mm);
+    }));
+}
+
+TEST_CASE("Native plane cutting writes loadable pieces that can be sliced", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelCutJob::available());
+    REQUIRE(orca::web::SliceJob::slicing_available());
+    TemporaryDirectory temporary;
+    store_cube(temporary.path / "cube.stl", 10.0);
+    const orca::web::ModelFile input = model_file(3, "cube.stl", temporary.path / "cube.stl");
+
+    orca::web::ModelCutRequest request;
+    request.model_id = input.id;
+    request.axis = orca::web::ModelCutAxis::z;
+    request.position = 0.5;
+    request.keep_upper = true;
+    request.keep_lower = true;
+
+    orca::web::ModelCutJob cut_job;
+    const auto cut = run_job<orca::web::ModelCutResult>([&](auto complete) {
+        return cut_job.start(input, request, temporary.path / "cut", "native-cut", std::move(complete));
+    });
+    INFO(cut.error);
+    REQUIRE(cut.success);
+    REQUIRE(cut.outputs.size() == 2);
+    for (const auto& output : cut.outputs) {
+        REQUIRE(std::filesystem::file_size(output.path) > 0);
+        const Slic3r::Model model = load_native_model(output.path);
+        REQUIRE(model.objects.size() == 1);
+        CHECK_FALSE(model.objects.front()->volumes.empty());
+        const double height = model.objects.front()->raw_mesh_bounding_box().size().z();
+        CHECK(std::abs(height - 5.0) < 0.05);
+    }
+
+    const orca::web::ProfileCatalog& catalog = orca::web::load_profile_catalog();
+    REQUIRE(catalog.available());
+    const orca::web::ModelFile cut_model =
+        model_file(4, cut.outputs.front().client_name.c_str(), cut.outputs.front().path);
+    const auto profiles = orca::web::default_profile_selection(catalog);
+    orca::web::SliceJob slice_job;
+    const auto sliced = run_job<orca::web::SliceResult>([&](auto complete) {
+        return slice_job.start({cut_model}, temporary.path / "cut.gcode", profiles, {}, std::move(complete));
+    });
+    INFO(sliced.error);
+    REQUIRE(sliced.success);
+    CHECK(sliced.statistics.gcode_bytes > 0);
+    CHECK(std::filesystem::file_size(sliced.gcode_path) > 0);
+}
+
+TEST_CASE("Native simplification reduces a real mesh", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelSimplifyJob::available());
+    TemporaryDirectory temporary;
+    Slic3r::TriangleMesh sphere = Slic3r::Test::mesh(Slic3r::Test::TestMesh::sphere_50mm);
+    REQUIRE(Slic3r::store_stl((temporary.path / "sphere.stl").string().c_str(), &sphere, true));
+    const orca::web::ModelFile input = model_file(5, "sphere.stl", temporary.path / "sphere.stl");
+
+    orca::web::ModelSimplifyRequest request;
+    request.model_id = input.id;
+    request.decimate_ratio_percent = 50.0;
+    orca::web::ModelSimplifyJob job;
+    const auto result = run_job<orca::web::ModelSimplifyResult>([&](auto complete) {
+        return job.start(input, request, temporary.path / "simplify", "native-simplify", std::move(complete));
+    });
+    INFO(result.error);
+    REQUIRE(result.success);
+    CHECK(result.original_triangles > result.simplified_triangles);
+    CHECK(result.simplified_triangles > 0);
+    REQUIRE(std::filesystem::file_size(result.path) > 0);
+    CHECK(load_native_model(result.path).objects.size() == 1);
+}
+
+TEST_CASE("Native mesh booleans run union difference and intersection", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelBooleanJob::available());
+    TemporaryDirectory temporary;
+    store_cube(temporary.path / "source.stl", 10.0);
+    store_cube(temporary.path / "tool.stl", 8.0, 1.0f, 1.0f, 1.0f);
+    const orca::web::ModelFile source = model_file(6, "source.stl", temporary.path / "source.stl");
+    const orca::web::ModelFile tool = model_file(7, "tool.stl", temporary.path / "tool.stl");
+
+    for (const auto operation : {orca::web::ModelBooleanOperation::union_operation,
+                                 orca::web::ModelBooleanOperation::difference,
+                                 orca::web::ModelBooleanOperation::intersection}) {
+        orca::web::ModelBooleanRequest request;
+        request.source_id = source.id;
+        request.tool_id = tool.id;
+        request.operation = operation;
+        orca::web::ModelBooleanJob job;
+        const auto result = run_job<orca::web::ModelBooleanResult>([&](auto complete) {
+            return job.start(source, tool, request, temporary.path / "boolean", "native-boolean",
+                             std::move(complete));
+        });
+        INFO(result.error);
+        REQUIRE(result.success);
+        CHECK(result.triangles > 0);
+        REQUIRE(std::filesystem::file_size(result.path) > 0);
+        CHECK(load_native_model(result.path).objects.size() == 1);
+    }
+}
+
+TEST_CASE("Native split separates disconnected objects", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelSplitJob::available());
+    TemporaryDirectory temporary;
+    Slic3r::TriangleMesh merged = Slic3r::Test::cube(10.0);
+    Slic3r::TriangleMesh second = Slic3r::Test::cube(10.0);
+    second.translate({20.0f, 0.0f, 0.0f});
+    Slic3r::its_merge(merged.its, second.its);
+    REQUIRE(Slic3r::store_stl((temporary.path / "two-cubes.stl").string().c_str(), &merged, true));
+    const orca::web::ModelFile input =
+        model_file(8, "two-cubes.stl", temporary.path / "two-cubes.stl");
+
+    orca::web::ModelSplitRequest request;
+    request.model_id = input.id;
+    request.mode = orca::web::ModelSplitMode::objects;
+    orca::web::ModelSplitJob job;
+    const auto result = run_job<orca::web::ModelSplitResult>([&](auto complete) {
+        return job.start(input, request, temporary.path / "split", "native-split", std::move(complete));
+    });
+    INFO(result.error);
+    REQUIRE(result.success);
+    CHECK(result.piece_count == 2);
+    REQUIRE(result.outputs.size() == 2);
+    for (const auto& output : result.outputs) {
+        REQUIRE(std::filesystem::file_size(output.path) > 0);
+        CHECK(load_native_model(output.path).objects.size() == 1);
+    }
+}
+
+TEST_CASE("Native repair closes an open mesh", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelRepairJob::available());
+    TemporaryDirectory temporary;
+    Slic3r::TriangleMesh open = Slic3r::Test::cube(10.0);
+    REQUIRE(open.its.indices.size() > 1);
+    open.its.indices.pop_back();
+    REQUIRE(Slic3r::store_stl((temporary.path / "open.stl").string().c_str(), &open, true));
+    const orca::web::ModelFile input = model_file(9, "open.stl", temporary.path / "open.stl");
+
+    orca::web::ModelRepairRequest request;
+    request.model_id = input.id;
+    request.part_index = 0;
+    orca::web::ModelRepairJob job;
+    const auto result = run_job<orca::web::ModelRepairResult>([&](auto complete) {
+        return job.start(input, request, temporary.path / "repair", "native-repair", std::move(complete));
+    });
+    INFO(result.error);
+    REQUIRE(result.success);
+    CHECK(result.modified);
+    CHECK(result.volume_count == 1);
+    REQUIRE(std::filesystem::file_size(result.path) > 0);
+    const Slic3r::Model repaired = load_native_model(result.path);
+    REQUIRE(repaired.objects.size() == 1);
+    CHECK(repaired.objects.front()->raw_mesh().stats().manifold());
+}
+
+TEST_CASE("Native replacement swaps a model part", "[WebGuiNativeModels]")
+{
+    REQUIRE(orca::web::ModelReplaceJob::available());
+    TemporaryDirectory temporary;
+    store_cube(temporary.path / "part.stl", 10.0);
+    store_cube(temporary.path / "replacement.stl", 6.0);
+    const orca::web::ModelFile input = model_file(10, "part.stl", temporary.path / "part.stl");
+
+    orca::web::ModelReplaceRequest request;
+    request.model_id = input.id;
+    request.part_index = 0;
+    request.replacement_path = temporary.path / "replacement.stl";
+    request.replacement_client_name = "replacement.stl";
+    orca::web::ModelReplaceJob job;
+    const auto result = run_job<orca::web::ModelReplaceResult>([&](auto complete) {
+        return job.start(input, request, temporary.path / "replace", "native-replace", std::move(complete));
+    });
+    INFO(result.error);
+    REQUIRE(result.success);
+    REQUIRE(std::filesystem::file_size(result.path) > 0);
+    const Slic3r::Model replaced = load_native_model(result.path);
+    REQUIRE(replaced.objects.size() == 1);
+    REQUIRE(replaced.objects.front()->volumes.size() == 1);
+    const double size = replaced.objects.front()->volumes.front()->mesh().bounding_box().size().x();
+    CHECK(std::abs(size - 6.0) < 0.05);
+}

@@ -23,7 +23,7 @@ ModelExportResult export_model_stl(const ModelFile& input, const std::filesystem
     ModelExportResult result;
     result.path = output;
     try {
-        Slic3r::Model model = Slic3r::Model::read_from_file(input.stored_path.string());
+        Slic3r::Model model = read_model_file(input.stored_path.string());
         if (model.objects.empty()) {
             result.error = "The model does not contain any exportable objects.";
             return result;

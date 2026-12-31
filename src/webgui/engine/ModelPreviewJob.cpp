@@ -1,6 +1,7 @@
 #include "ModelPreviewJob.hpp"
 
 #include "ModelPreviewInternal.hpp"
+#include "NativeEnvironment.hpp"
 
 #include <exception>
 #include <utility>
@@ -17,6 +18,7 @@ ModelPreviewJob::~ModelPreviewJob()
 bool ModelPreviewJob::start(const std::vector<ModelFile>& inputs, ModelPreviewCallback complete,
                             const std::vector<std::array<double, 2>>& printable_area)
 {
+    detail::ensure_native_environment();
     std::lock_guard lock(m_worker_mutex);
     if (m_running.load(std::memory_order_acquire))
         return false;

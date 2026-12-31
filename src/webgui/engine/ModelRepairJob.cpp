@@ -1,6 +1,7 @@
 #include "ModelRepairJob.hpp"
 
 #include "ModelRepairInternal.hpp"
+#include "NativeEnvironment.hpp"
 
 #include <exception>
 #include <utility>
@@ -18,6 +19,7 @@ bool ModelRepairJob::start(const ModelFile& input, const ModelRepairRequest& req
                            std::filesystem::path output_directory, std::string output_prefix,
                            ModelRepairCallback complete)
 {
+    detail::ensure_native_environment();
     std::lock_guard lock(m_worker_mutex);
     if (m_running.load(std::memory_order_acquire))
         return false;

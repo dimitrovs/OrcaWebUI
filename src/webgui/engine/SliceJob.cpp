@@ -1,6 +1,7 @@
 #include "SliceJob.hpp"
 
 #include "SliceEngineInternal.hpp"
+#include "NativeEnvironment.hpp"
 
 #include <exception>
 #include <utility>
@@ -20,6 +21,7 @@ bool SliceJob::start(const std::vector<ModelFile>& inputs,
                      SliceProgressCallback         progress,
                      SliceCompletionCallback       complete)
 {
+    detail::ensure_native_environment();
     return start(inputs, gcode_path, std::move(profiles), PlateSettings{}, std::move(progress),
                  std::move(complete));
 }
@@ -31,6 +33,7 @@ bool SliceJob::start(const std::vector<ModelFile>& inputs,
                      SliceProgressCallback         progress,
                      SliceCompletionCallback       complete)
 {
+    detail::ensure_native_environment();
     std::lock_guard lock(m_worker_mutex);
     if (m_running.load(std::memory_order_acquire))
         return false;

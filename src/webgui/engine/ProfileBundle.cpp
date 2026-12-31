@@ -1,5 +1,6 @@
 #include "ProfileBundleInternal.hpp"
 
+#include "NativeEnvironment.hpp"
 #include "model/PrintOverrides.hpp"
 
 #include <libslic3r/PresetBundle.hpp>
@@ -23,13 +24,8 @@ constexpr std::size_t max_native_value_bytes = 16 * 1024;
 
 std::filesystem::path profiles_directory()
 {
-    if (const char* configured = std::getenv("ORCA_WEB_PROFILE_DIR"); configured && *configured)
-        return configured;
-#ifdef ORCA_WEBGUI_PROFILE_DIR
-    return ORCA_WEBGUI_PROFILE_DIR;
-#else
-    return {};
-#endif
+    ensure_native_environment();
+    return configured_profile_directory();
 }
 
 bool valid_vendor_name(const std::string& vendor)
@@ -60,6 +56,7 @@ bool excluded_native_setting(const Slic3r::ConfigOptionDef& def)
     // sequence and bed-type state explicitly.
     return key == "printer_technology" || key == "curr_bed_type" || key == "first_layer_sequence_choice" ||
            key == "other_layers_sequence_choice" || key == "other_layers_print_sequence_nums" ||
+           key == "thumbnails" ||
            key == "extruder" || key == "support_filament" || key == "support_interface_filament" ||
            key == "wipe_tower_filament" || key.compare(0, 6, "range_") == 0 ||
            (key.size() >= 12 && key.compare(key.size() - 12, 12, "_filament_id") == 0);
@@ -172,6 +169,10 @@ bool apply_native_overrides(Slic3r::DynamicPrintConfig& config, const NativeOver
         const Slic3r::ConfigOption* option = config.option(key);
         if (option == nullptr) {
             error = "The value did not produce a native setting: " + key;
+            return false;
+        }
+        if (scope != NativeSettingScope::profile && key == "layer_height" && option->getFloat() > 10.0) {
+            error = "The value for native setting layer_height is outside its supported range.";
             return false;
         }
         if ((def->type == Slic3r::coInt && !def->is_value_valid(option->getInt())) ||

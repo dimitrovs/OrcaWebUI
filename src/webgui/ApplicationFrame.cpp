@@ -76,7 +76,7 @@ ApplicationFrame::ApplicationFrame()
     install_shortcut_handler();
     create_header();
 
-    m_notice = addNew<Wt::WText>();
+    m_notice = addNew<Wt::WText>("", Wt::TextFormat::Plain);
     m_notice->addStyleClass("notice");
     m_notice->setHidden(true);
 
@@ -111,12 +111,12 @@ void ApplicationFrame::create_header()
     auto* bar = add_container(*header, "topbar");
 
     auto* brand = add_container(*bar, "brand");
-    auto* brand_mark = brand->addNew<Wt::WText>("O");
+    auto* brand_mark = brand->addNew<Wt::WText>("O", Wt::TextFormat::Plain);
     brand_mark->addStyleClass("brand-mark");
     auto* brand_copy = add_container(*brand, "brand-copy");
-    auto* brand_name = brand_copy->addNew<Wt::WText>("ORCA");
+    auto* brand_name = brand_copy->addNew<Wt::WText>("ORCA", Wt::TextFormat::Plain);
     brand_name->addStyleClass("brand-name");
-    auto* brand_subtitle = brand_copy->addNew<Wt::WText>("SLICER WEB");
+    auto* brand_subtitle = brand_copy->addNew<Wt::WText>("SLICER WEB", Wt::TextFormat::Plain);
     brand_subtitle->addStyleClass("brand-subtitle");
 
     auto* actions = add_container(*bar, "header-actions");
@@ -163,11 +163,11 @@ void ApplicationFrame::create_status_bar()
     m_status_bar->setAttributeValue("aria-live", "polite");
     auto* inner = add_container(*m_status_bar, "statusbar-inner");
     auto* project = add_container(*inner, "statusbar-project");
-    m_status_project = project->addNew<Wt::WText>("No models");
+    m_status_project = project->addNew<Wt::WText>("No models", Wt::TextFormat::Plain);
     m_status_project->addStyleClass("statusbar-project-text");
 
     auto* activity = m_status_activity_host = add_container(*inner, "statusbar-activity");
-    m_status_activity = activity->addNew<Wt::WText>("Ready");
+    m_status_activity = activity->addNew<Wt::WText>("Ready", Wt::TextFormat::Plain);
     m_status_activity->addStyleClass("statusbar-activity-text");
     m_status_preview_button = inner->addNew<Wt::WPushButton>("Open Preview");
     m_status_preview_button->addStyleClass("button button-quiet statusbar-preview-button");

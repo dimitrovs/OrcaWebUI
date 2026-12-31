@@ -240,7 +240,7 @@ ProjectFileResult save_project_file(const std::vector<ModelFile>& inputs,
                 result.error = "A model references a build plate that is not part of the project.";
                 return result;
             }
-            Slic3r::Model imported = Slic3r::Model::read_from_file(inputs[index].stored_path.string());
+            Slic3r::Model imported = read_model_file(inputs[index].stored_path.string());
             apply_model_primitives(imported, inputs[index]);
             apply_model_transform(imported, inputs[index].transform);
             apply_model_structure(imported, inputs[index]);
@@ -405,7 +405,9 @@ ProjectFileResult inspect_project_file(const std::filesystem::path& project_path
         Slic3r::En3mfType file_type = Slic3r::En3mfType::From_Other;
         Slic3r::Model model = Slic3r::Model::read_from_archive(
             project_path.string(), &config, &substitutions, file_type,
-            Slic3r::LoadStrategy::AddDefaultInstances, &native_plates);
+            Slic3r::LoadStrategy::AddDefaultInstances | Slic3r::LoadStrategy::LoadModel |
+                Slic3r::LoadStrategy::LoadConfig,
+            &native_plates);
 
         if (const auto* printer = config.option<Slic3r::ConfigOptionString>("printer_settings_id"))
             result.profiles.printer = printer->value;
@@ -522,11 +524,18 @@ ProjectFileResult inspect_project_file(const std::filesystem::path& project_path
             result.profiles.overrides[key] = config.opt_serialize(key);
         }
         result.profiles.native_overrides.clear();
+        std::string resolved_baseline_error;
+        const Slic3r::DynamicPrintConfig resolved_baseline =
+            profile_config(result.profiles, resolved_baseline_error);
+        const bool have_resolved_baseline = resolved_baseline_error.empty() && !resolved_baseline.empty();
         for (const NativeSettingDefinition& definition : native_setting_definitions(result.profiles)) {
             if (result.profiles.native_overrides.size() >= 512 || !config.has(definition.key))
                 continue;
             const std::string value = config.opt_serialize(definition.key);
-            if (value != definition.default_value && value.size() <= 16 * 1024)
+            const std::string baseline_value = have_resolved_baseline && resolved_baseline.has(definition.key)
+                                                   ? resolved_baseline.opt_serialize(definition.key)
+                                                   : definition.default_value;
+            if (value != baseline_value && value.size() <= 16 * 1024)
                 result.profiles.native_overrides[definition.key] = value;
         }
         // Web metadata is optional: an unreadable sidecar must not make a valid native project unopenable.

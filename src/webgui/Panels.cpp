@@ -67,7 +67,7 @@ Wt::WContainerWidget* add_container(Wt::WContainerWidget& parent, const char* st
 
 Wt::WText* add_text(Wt::WContainerWidget& parent, const std::string& text, const char* style_class)
 {
-    auto* widget = parent.addNew<Wt::WText>(text);
+    auto* widget = parent.addNew<Wt::WText>(text, Wt::TextFormat::Plain);
     widget->addStyleClass(style_class);
     return widget;
 }

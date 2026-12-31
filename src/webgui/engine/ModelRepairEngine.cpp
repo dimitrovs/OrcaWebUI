@@ -71,7 +71,7 @@ ModelRepairResult repair_model(const ModelFile& input, const ModelRepairRequest&
     if (input.id != request.model_id)
         return failure("The selected model no longer matches the repair request.");
 
-    Slic3r::Model model = Slic3r::Model::read_from_file(input.stored_path.string());
+    Slic3r::Model model = read_model_file(input.stored_path.string());
     if (request.object_index >= model.objects.size())
         return failure("The selected object is no longer available.");
     apply_model_primitives(model, input);

@@ -77,7 +77,7 @@ ModelSimplifyResult simplify_model(const ModelFile& input, const ModelSimplifyRe
         request.decimate_ratio_percent >= 100.0)
         return failure("Decimation ratio must be greater than 0 and less than 100 percent.");
 
-    Slic3r::Model model = Slic3r::Model::read_from_file(input.stored_path.string());
+    Slic3r::Model model = read_model_file(input.stored_path.string());
     if (request.object_index >= model.objects.size())
         return failure("The selected object is no longer available.");
     apply_model_primitives(model, input);

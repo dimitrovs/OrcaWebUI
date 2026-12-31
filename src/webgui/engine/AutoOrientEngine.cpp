@@ -56,6 +56,12 @@ AutoOrientResult orient_models(const std::vector<AutoOrientMesh>& meshes)
 
     Slic3r::orientation::OrientParams params;
     params.parallel = false;
+    // The upstream solver invokes both callbacks unconditionally, although
+    // OrientParams defaults them to empty std::function objects. The desktop
+    // OrientJob always supplies implementations; the web worker runs without
+    // progress reporting or cancellation for now.
+    params.progressind = [](unsigned, std::string) {};
+    params.stopcondition = [] { return false; };
     Slic3r::orientation::orient(items, {}, params);
     result.updates.reserve(items.size());
     for (std::size_t index = 0; index < items.size(); ++index) {
