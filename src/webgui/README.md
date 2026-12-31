@@ -18,6 +18,45 @@ The web target is also part of the full build when `ORCA_WEB_GUI` is enabled.
 It requires Wt 4 with its HTTP connector. The original wxWidgets
 target remains controlled by `SLIC3R_GUI` and is not required by this target.
 
+### Container image
+
+The repository root contains a multi-stage `Dockerfile` that builds the pinned
+OrcaSlicer dependencies, `libslic3r`, Wt 4.15.1, and the real-engine
+`OrcaSlicerWeb` executable. The runtime image exposes the same web ports and
+configuration volume expected by `lscr.io/linuxserver/orcaslicer:latest`:
+
+- `3000/tcp` serves the Wt application over HTTP.
+- `3001/tcp` serves the same application through self-signed HTTPS.
+- `/config` persists recovery backups, generated certificates, and runtime
+  settings; `/config/orcaslicer-web` is the web data directory.
+- `PUID`, `PGID`, `TZ`, and `UMASK` match the LinuxServer user/group/time model.
+- Setting both `CUSTOM_USER` and `PASSWORD` enables Nginx HTTP basic auth.
+- `ORCA_WEB_THREADS` controls the number of Wt server threads (default `2`).
+
+Build and run it directly:
+
+```sh
+docker build --build-arg BUILD_JOBS="$(nproc)" -t orcaslicer-web:latest .
+docker run -d \
+  --name orcaslicer-web \
+  -e PUID=1000 -e PGID=1000 -e TZ=Etc/UTC \
+  -p 3000:3000 -p 3001:3001 \
+  -v /path/to/config:/config \
+  orcaslicer-web:latest
+```
+
+`BUILD_JOBS` controls the number of parallel compiler jobs used by the
+dependency, Wt, and application builds. It defaults to `2` to avoid exhausting
+memory during the large dependency build.
+
+To replace the LinuxServer image in an existing Compose service, keep the
+existing `PUID`, `PGID`, `TZ`, `3000`/`3001` port mappings, and `/config` volume,
+then replace `image: lscr.io/linuxserver/orcaslicer:latest` with the locally
+built image or `build: .`. The self-signed certificate is generated on first
+start under `/config/ssl`. Browser-side WebGL means no `/dev/dri` device is
+needed by the server; printer communication still runs entirely in the
+backend.
+
 When configured as part of the full OrcaSlicer build, the web target links
 `libslic3r` and slices uploaded models in a background job. The Preview panel
 reports progress, supports cancellation, and serves the resulting G-code for
