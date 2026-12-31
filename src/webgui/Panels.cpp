@@ -9292,6 +9292,10 @@ CalibrationPanel::CalibrationPanel(ProjectSettings& settings, const SliceViewSta
     m_mode->addItem("Maximum volumetric speed");
     m_mode->addItem("Pressure advance (line)");
     m_mode->addItem("Retraction tower");
+    m_mode->addItem("VFA tower");
+    m_mode->addItem("Cornering");
+    m_mode->addItem("Input shaping frequency");
+    m_mode->addItem("Input shaping damping");
 
     add_text(*form, "Filament", "override-label");
     m_filament = form->addNew<Wt::WComboBox>();
@@ -9362,6 +9366,10 @@ CalibrationKind CalibrationPanel::selected_mode() const
     case 1: return CalibrationKind::max_volumetric_speed;
     case 2: return CalibrationKind::pressure_advance_line;
     case 3: return CalibrationKind::retraction_tower;
+    case 4: return CalibrationKind::vfa_tower;
+    case 5: return CalibrationKind::cornering;
+    case 6: return CalibrationKind::input_shaping_frequency;
+    case 7: return CalibrationKind::input_shaping_damping;
     default: return CalibrationKind::temperature_tower;
     }
 }
@@ -9370,10 +9378,13 @@ void CalibrationPanel::refresh_mode_controls()
 {
     const CalibrationKind mode = selected_mode();
     CalibrationParameters defaults;
-    calibration_default_params(mode, defaults);
+    calibration_default_params(m_settings.snapshot(), mode, defaults);
     double start = defaults.start;
     double end = defaults.end;
     double step = defaults.step;
+    m_step_label->setHidden(false);
+    m_step_value->setHidden(false);
+    m_resize->setHidden(true);
     switch (mode) {
     case CalibrationKind::temperature_tower:
         m_start_label->setText("Start temperature (C)");
@@ -9390,7 +9401,6 @@ void CalibrationPanel::refresh_mode_controls()
         m_end_label->setText("End flow (mm3/s)");
         m_step_label->setText("Flow step (mm3/s)");
         m_step_value->enable();
-        m_resize->setHidden(true);
         m_description->setText(
             "Slices the native spiral speed tower. Flow values are converted to the matching outer-wall speeds for the selected nozzle and filament.");
         break;
@@ -9399,7 +9409,6 @@ void CalibrationPanel::refresh_mode_controls()
         m_end_label->setText("End pressure advance");
         m_step_label->setText("Pressure advance step");
         m_step_value->enable();
-        m_resize->setHidden(true);
         m_description->setText(
             "Generates OrcaSlicer's numbered pressure-advance lines with speeds capped by the selected filament's volumetric limit.");
         break;
@@ -9408,9 +9417,43 @@ void CalibrationPanel::refresh_mode_controls()
         m_end_label->setText("End retraction length (mm)");
         m_step_label->setText("Retraction step (mm)");
         m_step_value->enable();
-        m_resize->setHidden(true);
         m_description->setText(
             "Slices the native retraction tower and applies the retraction length for each height band through libslic3r's calibration G-code path.");
+        break;
+    case CalibrationKind::vfa_tower:
+        m_start_label->setText("Start speed (mm/s)");
+        m_end_label->setText("End speed (mm/s)");
+        m_step_label->setText("Speed step (mm/s)");
+        m_step_value->enable();
+        m_resize->setHidden(false);
+        m_description->setText(
+            "Slices the native VFA tower over the selected outer-wall speed range. Each block spans the fixed number of layers used by OrcaSlicer's VFA G-code stepping.");
+        break;
+    case CalibrationKind::cornering:
+        m_start_label->setText("Start cornering value");
+        m_end_label->setText("End cornering value");
+        m_step_label->setHidden(true);
+        m_step_value->setHidden(true);
+        m_description->setText(
+            "Slices the ringing tower with the printer's native junction-deviation or jerk ramp and input shaping disabled.");
+        break;
+    case CalibrationKind::input_shaping_frequency:
+        m_start_label->setText("Start frequency (Hz)");
+        m_end_label->setText("End frequency (Hz)");
+        m_step_label->setHidden(true);
+        m_step_value->setHidden(true);
+        m_description->setText(
+            "Slices the ringing tower while sweeping frequency at the native calibration damping ratio of " +
+            format_number(defaults.auxiliary_start) + ".");
+        break;
+    case CalibrationKind::input_shaping_damping:
+        m_start_label->setText("Start damping ratio");
+        m_end_label->setText("End damping ratio");
+        m_step_label->setHidden(true);
+        m_step_value->setHidden(true);
+        m_description->setText(
+            "Slices the ringing tower at " + format_number(defaults.auxiliary_start) +
+            " Hz while sweeping the input-shaping damping ratio.");
         break;
     default: break;
     }
@@ -9468,6 +9511,38 @@ void CalibrationPanel::generate()
             return;
         }
         break;
+    case CalibrationKind::vfa_tower:
+        if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.001, 1000.0, start) ||
+            !parse_decimal_in_range(m_end_value->text().toUTF8(), 0.001, 1000.0, end) ||
+            !parse_decimal_in_range(m_step_value->text().toUTF8(), minimum_step, 1000.0, step)) {
+            m_status->setText("Use positive VFA speeds and step within 0.001 to 1000 mm/s.");
+            return;
+        }
+        break;
+    case CalibrationKind::cornering:
+        if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.0, 100.0, start) ||
+            !parse_decimal_in_range(m_end_value->text().toUTF8(), 0.0, 100.0, end)) {
+            m_status->setText("Use non-negative cornering values within the printer's supported limit.");
+            return;
+        }
+        step = 1.0;
+        break;
+    case CalibrationKind::input_shaping_frequency:
+        if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.0, 500.0, start) ||
+            !parse_decimal_in_range(m_end_value->text().toUTF8(), 0.0, 500.0, end)) {
+            m_status->setText("Use input-shaping frequencies from 0 to 500 Hz.");
+            return;
+        }
+        step = 1.0;
+        break;
+    case CalibrationKind::input_shaping_damping:
+        if (!parse_decimal_in_range(m_start_value->text().toUTF8(), 0.0, 1.0, start) ||
+            !parse_decimal_in_range(m_end_value->text().toUTF8(), 0.0, 1.0, end)) {
+            m_status->setText("Use input-shaping damping values from 0 to 1.");
+            return;
+        }
+        step = 1.0;
+        break;
     default: return;
     }
 
@@ -9485,7 +9560,10 @@ void CalibrationPanel::generate()
     }
 
     CalibrationRequest request;
-    calibration_default_params(mode, request.params);
+    if (!calibration_default_params(profiles, mode, request.params)) {
+        m_status->setText("The selected project profiles could not resolve the calibration defaults.");
+        return;
+    }
     request.params.start = start;
     request.params.end = end;
     request.params.step = step;
@@ -9498,6 +9576,10 @@ void CalibrationPanel::generate()
     case CalibrationKind::max_volumetric_speed: request.display_name = "max-volumetric-speed.gcode"; break;
     case CalibrationKind::pressure_advance_line: request.display_name = "pressure-advance-lines.gcode"; break;
     case CalibrationKind::retraction_tower: request.display_name = "retraction-tower.gcode"; break;
+    case CalibrationKind::vfa_tower: request.display_name = "vfa-tower.gcode"; break;
+    case CalibrationKind::cornering: request.display_name = "cornering-tower.gcode"; break;
+    case CalibrationKind::input_shaping_frequency: request.display_name = "input-shaping-frequency.gcode"; break;
+    case CalibrationKind::input_shaping_damping: request.display_name = "input-shaping-damping.gcode"; break;
     default: break;
     }
 

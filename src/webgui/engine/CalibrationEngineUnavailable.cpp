@@ -9,7 +9,7 @@ bool CalibrationJob::available()
     return false;
 }
 
-bool calibration_default_params(CalibrationKind kind, CalibrationParameters& params)
+bool calibration_default_params(const ProfileSelection&, CalibrationKind kind, CalibrationParameters& params)
 {
     params = {};
     params.kind = kind;

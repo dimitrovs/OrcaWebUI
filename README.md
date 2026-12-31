@@ -31,8 +31,9 @@ endorsement.
   operations through `libslic3r`.
 - Native OrcaSlicer printers, processes and filament profiles, including
   multi-filament mappings and per-object settings.
-- Native temperature, volumetric-speed, pressure-advance and retraction
-  calibration generation, with direct preview and printer handoff.
+- Native temperature, volumetric-speed, pressure-advance, retraction, VFA,
+  cornering and input-shaping calibration generation, with direct preview and
+  printer handoff.
 - Server-side print-host integrations for FlashForge, including IFS material
   mapping and local API print options, plus other upstream print hosts.
 - A multi-stage Docker image with HTTP and HTTPS endpoints, persistent

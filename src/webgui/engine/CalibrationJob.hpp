@@ -17,6 +17,10 @@ enum class CalibrationKind
     max_volumetric_speed,
     pressure_advance_line,
     retraction_tower,
+    vfa_tower,
+    cornering,
+    input_shaping_frequency,
+    input_shaping_damping,
 };
 
 struct CalibrationParameters
@@ -27,6 +31,9 @@ struct CalibrationParameters
     double          start{0.0};
     double          end{1.0};
     double          step{0.1};
+    double          auxiliary_start{0.0};
+    double          auxiliary_end{0.0};
+    std::string     shaper_type;
     bool            print_numbers{false};
     bool            nozzle_based_resize{true};
 };
@@ -39,7 +46,8 @@ struct CalibrationRequest
     std::string           display_name;
 };
 
-bool calibration_default_params(CalibrationKind kind, CalibrationParameters& params);
+bool calibration_default_params(const ProfileSelection& profiles, CalibrationKind kind,
+                                CalibrationParameters& params);
 double calibration_round_temperature(double temperature);
 
 // Runs the native calibration G-code generators and the real libslic3r print

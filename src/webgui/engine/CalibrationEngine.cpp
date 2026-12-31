@@ -41,21 +41,49 @@ Slic3r::CalibMode calibration_mode(CalibrationKind kind)
     case CalibrationKind::max_volumetric_speed: return Slic3r::CalibMode::Calib_Vol_speed_Tower;
     case CalibrationKind::pressure_advance_line: return Slic3r::CalibMode::Calib_PA_Line;
     case CalibrationKind::retraction_tower: return Slic3r::CalibMode::Calib_Retraction_tower;
+    case CalibrationKind::vfa_tower: return Slic3r::CalibMode::Calib_VFA_Tower;
+    case CalibrationKind::cornering: return Slic3r::CalibMode::Calib_Cornering;
+    case CalibrationKind::input_shaping_frequency: return Slic3r::CalibMode::Calib_Input_shaping_freq;
+    case CalibrationKind::input_shaping_damping: return Slic3r::CalibMode::Calib_Input_shaping_damp;
     }
     return Slic3r::CalibMode::Calib_None;
 }
 
-bool calibration_default_params(CalibrationKind kind, CalibrationParameters& params)
+bool calibration_default_params(const ProfileSelection& profiles, CalibrationKind kind,
+                                CalibrationParameters& params)
 {
-    const Slic3r::Calib_Params defaults =
-        Slic3r::calib_default_params(calibration_mode(kind), Slic3r::DynamicPrintConfig{});
+    std::string error;
+    Slic3r::DynamicPrintConfig config = detail::profile_config(profiles, error);
+    if (!error.empty() || config.empty())
+        return false;
+    const Slic3r::CalibMode mode = calibration_mode(kind);
+    const Slic3r::Calib_Params defaults = Slic3r::calib_default_params(mode, config);
     params = {};
     params.kind = kind;
     params.start = defaults.start;
     params.end = defaults.end;
     params.step = kind == CalibrationKind::temperature_tower ? 5.0 : defaults.step;
+    params.auxiliary_start = defaults.start;
+    params.auxiliary_end = defaults.end;
     params.print_numbers = defaults.print_numbers;
     params.nozzle_based_resize = defaults.nozzle_based_resize;
+    if (mode == Slic3r::CalibMode::Calib_Input_shaping_freq) {
+        params.start = defaults.freqStartX;
+        params.end = defaults.freqEndX;
+        params.auxiliary_start = defaults.start;
+        params.auxiliary_end = 0.0;
+    } else if (mode == Slic3r::CalibMode::Calib_Input_shaping_damp) {
+        params.start = defaults.start;
+        params.end = defaults.end;
+        params.auxiliary_start = defaults.freqStartX;
+        params.auxiliary_end = defaults.freqStartY;
+    }
+    const auto* flavor_option = config.option<Slic3r::ConfigOptionEnum<Slic3r::GCodeFlavor>>("gcode_flavor");
+    const Slic3r::GCodeFlavor flavor = flavor_option == nullptr ? Slic3r::GCodeFlavor::gcfMarlinLegacy
+                                                                 : flavor_option->value;
+    if (mode == Slic3r::CalibMode::Calib_Input_shaping_freq ||
+        mode == Slic3r::CalibMode::Calib_Input_shaping_damp)
+        params.shaper_type = flavor == Slic3r::GCodeFlavor::gcfMarlinFirmware ? "ZV" : "Default";
     return true;
 }
 
@@ -136,6 +164,14 @@ const char* parameter_error_message(Slic3r::CalibParamsError error, Slic3r::Cali
         case Slic3r::CalibMode::Calib_PA_Pattern:
         case Slic3r::CalibMode::Calib_PA_Tower:
             return "Use a non-negative pressure-advance range with a positive step and an end above the start.";
+        case Slic3r::CalibMode::Calib_VFA_Tower:
+            return "Use a VFA speed range above 10 mm/s with a positive step and an end above the start.";
+        case Slic3r::CalibMode::Calib_Cornering:
+            return "Use a cornering range within the printer's allowed junction-deviation or jerk limit.";
+        case Slic3r::CalibMode::Calib_Input_shaping_freq:
+            return "Use a frequency range from 0 to 500 Hz with the start below the end.";
+        case Slic3r::CalibMode::Calib_Input_shaping_damp:
+            return "Use a damping range from 0 to 1 with the start below the end.";
         default: return "The calibration range is invalid.";
         }
     }
@@ -411,6 +447,221 @@ void setup_pressure_advance_line(Slic3r::DynamicPrintConfig& config)
     config.set_key_value("resonance_avoidance", new Slic3r::ConfigOptionBool(false));
 }
 
+void zero_pressure_advance_where_disabled(Slic3r::DynamicPrintConfig& config)
+{
+    auto* enabled = config.option<Slic3r::ConfigOptionBools>("enable_pressure_advance");
+    auto* pa = config.option<Slic3r::ConfigOptionFloats>("pressure_advance");
+    auto* adaptive = config.option<Slic3r::ConfigOptionBools>("adaptive_pressure_advance");
+    if (enabled == nullptr || pa == nullptr || adaptive == nullptr || pa->empty() || adaptive->empty())
+        return;
+    if (pa->size() < enabled->size())
+        pa->resize(enabled->size());
+    if (adaptive->size() < enabled->size())
+        adaptive->resize(enabled->size());
+    for (std::size_t index = 0; index < enabled->size(); ++index) {
+        if (enabled->get_at(index))
+            continue;
+        enabled->values[index] = true;
+        pa->values[index] = 0.0;
+        adaptive->values[index] = false;
+    }
+}
+
+double first_config_float(const Slic3r::DynamicPrintConfig& config, const char* key, double fallback = 0.0)
+{
+    const auto* option = config.option<Slic3r::ConfigOptionFloats>(key);
+    return option == nullptr || option->values.empty() ? fallback : option->values.front();
+}
+
+void configure_machine_limits_for_ringing(Slic3r::DynamicPrintConfig& config)
+{
+    const auto* flavor_option = config.option<Slic3r::ConfigOptionEnum<Slic3r::GCodeFlavor>>("gcode_flavor");
+    const Slic3r::GCodeFlavor flavor = flavor_option == nullptr ? Slic3r::GCodeFlavor::gcfMarlinLegacy
+                                                                 : flavor_option->value;
+    if (Slic3r::has_junction_deviation(config)) {
+        const double maximum = std::max(first_config_float(config, "machine_max_junction_deviation"), 0.25);
+        config.set_key_value("machine_max_junction_deviation",
+                             new Slic3r::ConfigOptionFloats{maximum});
+        set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(
+            config, "default_junction_deviation", 0.0);
+    } else {
+        const double jerk = flavor == Slic3r::GCodeFlavor::gcfKlipper ? 5.0 : 10.0;
+        config.set_key_value("machine_max_jerk_x",
+                             new Slic3r::ConfigOptionFloats{std::max(first_config_float(config, "machine_max_jerk_x"), jerk)});
+        config.set_key_value("machine_max_jerk_y",
+                             new Slic3r::ConfigOptionFloats{std::max(first_config_float(config, "machine_max_jerk_y"), jerk)});
+        set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(config, "default_jerk", 0.0);
+    }
+}
+
+void configure_ringing_common(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config)
+{
+    configure_machine_limits_for_ringing(config);
+    zero_pressure_advance_where_disabled(config);
+    config.set_key_value("resonance_avoidance", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("input_shaping_emit", new Slic3r::ConfigOptionBool(false));
+    set_config_values<double, Slic3r::ConfigOptionFloats>(config, "slow_down_layer_time", 0.0);
+    set_config_values<double, Slic3r::ConfigOptionFloats>(config, "slow_down_min_speed", 0.0);
+    set_config_values<bool, Slic3r::ConfigOptionBools>(config, "slow_down_for_layer_cooling", false);
+    set_config_values<bool, Slic3r::ConfigOptionBools>(config, "enable_overhang_speed", false);
+    config.set_key_value("accel_to_decel_enable", new Slic3r::ConfigOptionBool(true));
+    config.set_key_value("accel_to_decel_factor", new Slic3r::ConfigOptionPercent(100));
+    config.set_key_value("timelapse_type",
+                         new Slic3r::ConfigOptionEnum<Slic3r::TimelapseType>(Slic3r::TimelapseType::tlTraditional));
+    config.set_key_value("wall_loops", new Slic3r::ConfigOptionInt(1));
+    config.set_key_value("top_shell_layers", new Slic3r::ConfigOptionInt(0));
+    config.set_key_value("bottom_shell_layers", new Slic3r::ConfigOptionInt(1));
+    config.set_key_value("sparse_infill_density", new Slic3r::ConfigOptionPercent(0));
+    config.set_key_value("detect_thin_wall", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("spiral_mode", new Slic3r::ConfigOptionBool(true));
+    config.set_key_value("spiral_mode_smooth", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("bottom_surface_pattern",
+                         new Slic3r::ConfigOptionEnum<Slic3r::InfillPattern>(Slic3r::InfillPattern::ipRectilinear));
+    const double maximum_speed = std::min(first_config_float(config, "machine_max_speed_x"),
+                                          first_config_float(config, "machine_max_speed_y"));
+    const double maximum_acceleration =
+        first_config_float(config, "machine_max_acceleration_extruding");
+    set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(config, "outer_wall_speed", maximum_speed);
+    set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(config, "default_acceleration",
+                                                                 maximum_acceleration);
+    set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(config, "outer_wall_acceleration",
+                                                                 maximum_acceleration);
+    config.set_key_value("precise_z_height", new Slic3r::ConfigOptionBool(false));
+    for (Slic3r::ModelObject* object : model.objects) {
+        if (object == nullptr)
+            continue;
+        object->config.set_key_value("brim_type",
+                                     new Slic3r::ConfigOptionEnum<Slic3r::BrimType>(Slic3r::BrimType::btOuterOnly));
+        object->config.set_key_value("brim_width", new Slic3r::ConfigOptionFloat(3.0));
+        object->config.set_key_value("brim_object_gap", new Slic3r::ConfigOptionFloat(0.0));
+    }
+}
+
+void setup_vfa(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
+               Slic3r::Calib_Params& params, std::string& error)
+{
+    Slic3r::ModelObject* object = model.objects.front();
+    if (object == nullptr || object->instances.empty()) {
+        error = "The VFA test model has no printable object.";
+        return;
+    }
+    const double nozzle = nozzle_diameter(config, params.extruder_id);
+    const double layer_height = params.vfa_layer_height > 0.0 ? params.vfa_layer_height : nozzle / 2.0;
+    const double height = Slic3r::vfa_base_block_height * ((params.end - params.start) / params.step + 1.0) - epsilon;
+    if (height < object->bounding_box_exact().size().z() &&
+        !cut_horizontal(model, 0, height, Slic3r::ModelObjectCutAttribute::KeepLower, error))
+        return;
+    object = model.objects.front();
+    if (object == nullptr) {
+        error = "The VFA tower range did not leave a printable model.";
+        return;
+    }
+    if (params.nozzle_based_resize) {
+        const double xy_scale = nozzle / Slic3r::vfa_base_nozzle_diameter;
+        const double z_scale = (Slic3r::vfa_layers_per_block * layer_height) / Slic3r::vfa_base_block_height;
+        if (std::abs(xy_scale - 1.0) > epsilon || std::abs(z_scale - 1.0) > epsilon)
+            object->scale(xy_scale, xy_scale, z_scale);
+    }
+    config.set_key_value("resonance_avoidance", new Slic3r::ConfigOptionBool(false));
+    set_config_values<double, Slic3r::ConfigOptionFloats>(config, "slow_down_layer_time", 0.0);
+    set_config_values<bool, Slic3r::ConfigOptionBoolsNullable>(config, "enable_overhang_speed", false);
+    config.set_key_value("timelapse_type",
+                         new Slic3r::ConfigOptionEnum<Slic3r::TimelapseType>(Slic3r::TimelapseType::tlTraditional));
+    config.set_key_value("wall_loops", new Slic3r::ConfigOptionInt(1));
+    config.set_key_value("alternate_extra_wall", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("top_shell_layers", new Slic3r::ConfigOptionInt(0));
+    config.set_key_value("bottom_shell_layers", new Slic3r::ConfigOptionInt(1));
+    config.set_key_value("sparse_infill_density", new Slic3r::ConfigOptionPercent(0));
+    config.set_key_value("detect_thin_wall", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("spiral_mode", new Slic3r::ConfigOptionBool(true));
+    config.set_key_value("enable_wrapping_detection", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("precise_z_height", new Slic3r::ConfigOptionBool(false));
+    if (params.nozzle_based_resize) {
+        config.set_key_value("initial_layer_print_height", new Slic3r::ConfigOptionFloat(layer_height));
+        object->config.set_key_value("layer_height", new Slic3r::ConfigOptionFloat(layer_height));
+    }
+    object->config.set_key_value("brim_type",
+                                 new Slic3r::ConfigOptionEnum<Slic3r::BrimType>(Slic3r::BrimType::btOuterOnly));
+    object->config.set_key_value("brim_width", new Slic3r::ConfigOptionFloat(3.0));
+    object->config.set_key_value("brim_object_gap", new Slic3r::ConfigOptionFloat(0.0));
+    params.vfa_layer_height = params.nozzle_based_resize ? layer_height : 0.0;
+}
+
+void setup_cornering(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
+                     const Slic3r::Calib_Params& params, std::string& error)
+{
+    if (config.option<Slic3r::ConfigOptionBool>("belt_printer") != nullptr &&
+        config.opt_bool("belt_printer")) {
+        error = "Cornering calibration is currently available for flat-bed printers only.";
+        return;
+    }
+    if (Slic3r::has_junction_deviation(config)) {
+        config.set_key_value("machine_max_junction_deviation", new Slic3r::ConfigOptionFloats{params.end});
+        set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(
+            config, "default_junction_deviation", 0.0);
+    } else {
+        config.set_key_value("machine_max_jerk_x", new Slic3r::ConfigOptionFloats{params.end});
+        config.set_key_value("machine_max_jerk_y", new Slic3r::ConfigOptionFloats{params.end});
+        set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(config, "default_jerk", 0.0);
+    }
+    zero_pressure_advance_where_disabled(config);
+    config.set_key_value("input_shaping_emit", new Slic3r::ConfigOptionBool(true));
+    config.set_key_value("input_shaping_type",
+                         new Slic3r::ConfigOptionEnum<Slic3r::InputShaperType>(Slic3r::InputShaperType::Disable));
+    set_config_values<double, Slic3r::ConfigOptionFloats>(config, "slow_down_layer_time", 0.0);
+    set_config_values<double, Slic3r::ConfigOptionFloats>(config, "slow_down_min_speed", 0.0);
+    set_config_values<bool, Slic3r::ConfigOptionBools>(config, "slow_down_for_layer_cooling", false);
+    double maximum_volumetric_speed = 0.0;
+    if (const auto* option = config.option<Slic3r::ConfigOptionFloats>("filament_max_volumetric_speed");
+        option != nullptr && !option->values.empty())
+        maximum_volumetric_speed = option->get_at(0);
+    set_config_values<double, Slic3r::ConfigOptionFloats>(
+        config, "filament_max_volumetric_speed", std::max(maximum_volumetric_speed, 200.0));
+    set_config_values<bool, Slic3r::ConfigOptionBools>(config, "enable_overhang_speed", false);
+    config.set_key_value("timelapse_type",
+                         new Slic3r::ConfigOptionEnum<Slic3r::TimelapseType>(Slic3r::TimelapseType::tlTraditional));
+    config.set_key_value("wall_loops", new Slic3r::ConfigOptionInt(1));
+    config.set_key_value("top_shell_layers", new Slic3r::ConfigOptionInt(0));
+    config.set_key_value("bottom_shell_layers", new Slic3r::ConfigOptionInt(1));
+    config.set_key_value("sparse_infill_density", new Slic3r::ConfigOptionPercent(0));
+    config.set_key_value("detect_thin_wall", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("spiral_mode", new Slic3r::ConfigOptionBool(true));
+    config.set_key_value("spiral_mode_smooth", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("bottom_surface_pattern",
+                         new Slic3r::ConfigOptionEnum<Slic3r::InfillPattern>(Slic3r::InfillPattern::ipRectilinear));
+    const double maximum_speed = std::min(first_config_float(config, "machine_max_speed_x"),
+                                          first_config_float(config, "machine_max_speed_y"));
+    const double maximum_acceleration =
+        first_config_float(config, "machine_max_acceleration_extruding");
+    set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(config, "outer_wall_speed", maximum_speed);
+    set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(config, "default_acceleration",
+                                                                 maximum_acceleration);
+    set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(config, "outer_wall_acceleration",
+                                                                 maximum_acceleration);
+    config.set_key_value("precise_z_height", new Slic3r::ConfigOptionBool(false));
+    for (Slic3r::ModelObject* object : model.objects) {
+        if (object == nullptr)
+            continue;
+        object->config.set_key_value("brim_type",
+                                     new Slic3r::ConfigOptionEnum<Slic3r::BrimType>(Slic3r::BrimType::btOuterOnly));
+        object->config.set_key_value("brim_width", new Slic3r::ConfigOptionFloat(3.0));
+        object->config.set_key_value("brim_object_gap", new Slic3r::ConfigOptionFloat(0.0));
+    }
+}
+
+void setup_input_shaping(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
+                         Slic3r::Calib_Params& params, std::string& error)
+{
+    if (config.option<Slic3r::ConfigOptionBool>("belt_printer") != nullptr &&
+        config.opt_bool("belt_printer")) {
+        error = "Input-shaping calibration is currently available for flat-bed printers only.";
+        return;
+    }
+    if (params.mode == Slic3r::CalibMode::Calib_Input_shaping_freq)
+        config.set_key_value("layer_height", new Slic3r::ConfigOptionFloat(0.2));
+    configure_ringing_common(model, config);
+}
+
 } // namespace
 
 SliceResult run_calibration(const CalibrationRequest& request,
@@ -435,11 +686,26 @@ SliceResult run_calibration(const CalibrationRequest& request,
     params.step = request.params.step;
     params.print_numbers = request.params.print_numbers;
     params.nozzle_based_resize = request.params.nozzle_based_resize;
+    params.shaper_type = request.params.shaper_type;
+    if (request.params.kind == CalibrationKind::input_shaping_frequency) {
+        params.freqStartX = params.freqStartY = request.params.start;
+        params.freqEndX = params.freqEndY = request.params.end;
+        params.start = request.params.auxiliary_start;
+        params.end = 0.0;
+    } else if (request.params.kind == CalibrationKind::input_shaping_damping) {
+        params.freqStartX = request.params.auxiliary_start;
+        params.freqStartY = request.params.auxiliary_end > 0.0 ? request.params.auxiliary_end
+                                                               : request.params.auxiliary_start;
+    }
     switch (params.mode) {
     case Slic3r::CalibMode::Calib_Temp_Tower:
     case Slic3r::CalibMode::Calib_Vol_speed_Tower:
     case Slic3r::CalibMode::Calib_PA_Line:
-    case Slic3r::CalibMode::Calib_Retraction_tower: break;
+    case Slic3r::CalibMode::Calib_Retraction_tower:
+    case Slic3r::CalibMode::Calib_VFA_Tower:
+    case Slic3r::CalibMode::Calib_Cornering:
+    case Slic3r::CalibMode::Calib_Input_shaping_freq:
+    case Slic3r::CalibMode::Calib_Input_shaping_damp: break;
     default: return failure("This calibration mode is not available in the web interface.");
     }
 
@@ -480,6 +746,14 @@ SliceResult run_calibration(const CalibrationRequest& request,
         case Slic3r::CalibMode::Calib_Retraction_tower:
             asset = resources / "calib/retraction/retraction_tower.drc";
             break;
+        case Slic3r::CalibMode::Calib_VFA_Tower:
+            asset = resources / "calib/vfa/vfa.drc";
+            break;
+        case Slic3r::CalibMode::Calib_Cornering:
+        case Slic3r::CalibMode::Calib_Input_shaping_freq:
+        case Slic3r::CalibMode::Calib_Input_shaping_damp:
+            asset = resources / "calib/input_shaping/ringing_tower.drc";
+            break;
         default: break;
         }
         std::error_code file_error;
@@ -508,6 +782,16 @@ SliceResult run_calibration(const CalibrationRequest& request,
             break;
         case Slic3r::CalibMode::Calib_Retraction_tower:
             setup_retraction(model, config, params, setup_error);
+            break;
+        case Slic3r::CalibMode::Calib_VFA_Tower:
+            setup_vfa(model, config, params, setup_error);
+            break;
+        case Slic3r::CalibMode::Calib_Cornering:
+            setup_cornering(model, config, params, setup_error);
+            break;
+        case Slic3r::CalibMode::Calib_Input_shaping_freq:
+        case Slic3r::CalibMode::Calib_Input_shaping_damp:
+            setup_input_shaping(model, config, params, setup_error);
             break;
         default: break;
         }

@@ -65,8 +65,9 @@ needed by the server; printer communication still runs entirely in the
 backend.
 
 The Calibration workspace runs temperature-tower, maximum-volumetric-speed,
-pressure-advance-line and retraction-tower tests through the real `libslic3r`
-print pipeline. It loads the same bundled DRC models as the desktop
+pressure-advance-line, retraction-tower, VFA, cornering, and input-shaping
+frequency and damping tests through the real `libslic3r` print pipeline. It
+loads the same bundled DRC models as the desktop
 calibrations, applies their native printer, print and per-object overrides,
 uses `calib_default_params()` and `check_calib_params()` for defaults and range
 validation, and passes the selected parameters to `Print::set_calib_params()` so

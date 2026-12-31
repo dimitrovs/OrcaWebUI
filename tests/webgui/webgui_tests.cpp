@@ -532,7 +532,7 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
         std::promise<orca::web::SliceResult> completed;
         auto future = completed.get_future();
         orca::web::CalibrationRequest request;
-        REQUIRE(orca::web::calibration_default_params(kind, request.params));
+        REQUIRE(orca::web::calibration_default_params(profiles, kind, request.params));
         request.params.filament_id = 0;
         request.params.extruder_id = 0;
         request.profiles = profiles;
@@ -568,12 +568,16 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
         generate(orca::web::CalibrationKind::retraction_tower, "retraction");
     const std::string retraction_gcode = read_text(retraction.gcode_path);
     CHECK(retraction_gcode.find("; Calib_Retraction_tower:") != std::string::npos);
+    generate(orca::web::CalibrationKind::vfa_tower, "vfa");
+    generate(orca::web::CalibrationKind::cornering, "cornering");
+    generate(orca::web::CalibrationKind::input_shaping_frequency, "input-shaping-frequency");
+    generate(orca::web::CalibrationKind::input_shaping_damping, "input-shaping-damping");
 
     orca::web::CalibrationJob invalid_job;
     std::promise<orca::web::SliceResult> invalid_completed;
     auto invalid_future = invalid_completed.get_future();
     orca::web::CalibrationRequest invalid_request;
-    REQUIRE(orca::web::calibration_default_params(orca::web::CalibrationKind::temperature_tower,
+    REQUIRE(orca::web::calibration_default_params(profiles, orca::web::CalibrationKind::temperature_tower,
                                                   invalid_request.params));
     invalid_request.params.start = 190.0;
     invalid_request.params.end = 230.0;
