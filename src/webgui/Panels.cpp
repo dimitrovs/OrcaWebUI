@@ -8268,7 +8268,12 @@ void PreviewPanel::render_result_card(const SliceResult& result, Wt::WContainerW
 
 DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& settings, SessionOutputSettings& output,
                          Wt::Http::Client& client, SessionUpdates& session_updates)
-    : m_settings(settings), m_output(output), m_store(store), m_client(client), m_updates(session_updates)
+    : m_settings(settings),
+      m_output(output),
+      m_store(store),
+      m_client(client),
+      m_updates(session_updates),
+      m_alive(std::make_shared<std::atomic_bool>(true))
 {
     addStyleClass("workspace workspace-device");
     const PrinterConnection saved = m_settings.snapshot();
@@ -8547,8 +8552,11 @@ DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& setting
 
 DevicePanel::~DevicePanel()
 {
+    m_alive->store(false, std::memory_order_release);
+    m_printer_job.cancel_and_wait();
     m_client_connection.disconnect();
-    if (m_request != Request::none)
+    if (m_request != Request::none && m_request != Request::test_connection &&
+        m_request != Request::upload_gcode)
         m_updates.release();
     m_client.abort();
 }
@@ -8578,6 +8586,8 @@ void DevicePanel::update_host_controls()
 
 void DevicePanel::test_connection()
 {
+    if (m_request != Request::none)
+        return;
     const PrinterConnection current = m_settings.snapshot();
     const NormalizedEndpoint normalized = normalize_printer_endpoint(m_endpoint->text().toUTF8(), current.host);
     if (!normalized.valid) {
@@ -8591,8 +8601,60 @@ void DevicePanel::test_connection()
     connection.host = current.host;
     connection.ready = false;
     m_settings.set(connection);
-    request(connection.host == PrinterHostType::octoprint ? "/api/version" : "/server/info", connection,
-            Request::test_connection);
+    m_request = Request::test_connection;
+    m_request_host = connection.host;
+    set_busy(true);
+    show_status(false, "Testing connection",
+                std::string("Testing ") +
+                    (connection.host == PrinterHostType::octoprint ? "OctoPrint" : "Moonraker") +
+                    " through OrcaSlicer's print host backend.");
+
+    const std::string session_id = Wt::WApplication::instance()->sessionId();
+    const auto alive = m_alive;
+    auto* updates = &m_updates;
+    m_updates.acquire();
+    const bool started = m_printer_job.start_test(
+        {connection.host, connection.endpoint, connection.api_key},
+        [this, alive, session_id, updates](PrinterHostResult result) {
+            post_to_session(session_id, alive,
+                            [this, result = std::move(result)]() mutable {
+                                finish_test_connection(std::move(result));
+                            },
+                            [updates]() { updates->release(); });
+        });
+    if (!started) {
+        m_request = Request::none;
+        m_updates.release();
+        set_busy(false);
+        show_status(false, "Printer backend unavailable",
+                    "The native print host client is unavailable in this web build.");
+    }
+}
+
+void DevicePanel::finish_test_connection(PrinterHostResult result)
+{
+    m_request = Request::none;
+    PrinterConnection connection = m_settings.snapshot();
+    if (!result.ok) {
+        m_ready = false;
+        m_print_state.clear();
+        connection.ready = false;
+        m_settings.set(connection);
+        reset_monitor();
+        show_status(false, "Printer connection failed", result.message);
+        set_busy(false);
+        return;
+    }
+
+    m_ready = true;
+    m_print_state.clear();
+    connection.ready = true;
+    m_settings.set(connection);
+    reset_monitor();
+    show_status(true, connection.host == PrinterHostType::octoprint ? "OctoPrint reachable"
+                                                                   : "Moonraker reachable",
+                result.message);
+    set_busy(false);
 }
 
 void DevicePanel::refresh_status()
@@ -8657,55 +8719,89 @@ void DevicePanel::upload_gcode()
         show_status(m_ready, "G-code is too large for browser upload", "The current limit is 64 MiB.");
         return;
     }
-
-    std::ifstream input(output.path, std::ios::binary);
-    const std::string bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-    if (!input.is_open() || bytes.size() != output.bytes) {
+    const PrinterConnection connection = m_settings.snapshot();
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(output.path, error) || error) {
         show_status(m_ready, "G-code could not be read", "Open the file again or create a new slice.");
         return;
     }
-
-    const PrinterConnection connection = m_settings.snapshot();
-    const std::string boundary = "orca-web-" + std::to_string(m_upload_sequence++);
-    Wt::Http::Message request;
-    if (!connection.api_key.empty())
-        request.setHeader("X-Api-Key", connection.api_key);
-    request.setHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
-    if (connection.host == PrinterHostType::octoprint) {
-        request.addBodyText("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" +
-                            output.filename + "\"\r\nContent-Type: application/octet-stream\r\n\r\n");
-        request.addBodyText(bytes);
-        request.addBodyText("\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"select\"\r\n\r\ntrue\r\n");
-        request.addBodyText("--" + boundary + "\r\nContent-Disposition: form-data; name=\"print\"\r\n\r\ntrue\r\n");
-        request.addBodyText("--" + boundary + "--\r\n");
-    } else {
-        request.addBodyText("--" + boundary + "\r\nContent-Disposition: form-data; name=\"root\"\r\n\r\ngcodes\r\n");
-        request.addBodyText("--" + boundary + "\r\nContent-Disposition: form-data; name=\"print\"\r\n\r\ntrue\r\n");
-        request.addBodyText("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" +
-                            output.filename + "\"\r\nContent-Type: application/octet-stream\r\n\r\n");
-        request.addBodyText(bytes);
-        request.addBodyText("\r\n--" + boundary + "--\r\n");
+    std::filesystem::create_directories(m_store.root(), error);
+    if (error) {
+        show_status(false, "G-code could not be staged", "The session storage directory is unavailable.");
+        return;
+    }
+    const auto staged = m_store.root() / ("print-upload-" + std::to_string(m_upload_sequence++) + ".gcode");
+    std::filesystem::copy_file(output.path, staged, std::filesystem::copy_options::overwrite_existing, error);
+    if (error) {
+        show_status(false, "G-code could not be staged", "The selected G-code could not be copied for upload.");
+        return;
     }
 
     m_request = Request::upload_gcode;
     m_request_host = connection.host;
     set_busy(true);
-    show_status(m_ready, "Uploading G-code", output.filename +
+    show_status(m_ready, "Uploading G-code", output.filename + " is being sent through OrcaSlicer's " +
                                              (connection.host == PrinterHostType::octoprint
-                                                  ? " is being sent to OctoPrint."
-                                                  : " is being sent to Moonraker."));
+                                                  ? "OctoPrint"
+                                                  : "Moonraker") +
+                                             " print host client.");
+    const std::string session_id = Wt::WApplication::instance()->sessionId();
+    const auto alive = m_alive;
+    auto* updates = &m_updates;
+    auto last_bucket = std::make_shared<std::atomic<int>>(-1);
     m_updates.acquire();
-    const std::string path = connection.host == PrinterHostType::octoprint ? "/api/files/local"
-                                                                           : "/server/files/upload";
-    if (!m_client.post(connection.endpoint + path, request)) {
+    const bool started = m_printer_job.start_upload(
+        {connection.host, connection.endpoint, connection.api_key}, staged, output.filename,
+        [this, alive, session_id, last_bucket, octoprint = connection.host == PrinterHostType::octoprint](
+            std::size_t sent, std::size_t total) {
+            if (total == 0 || total == static_cast<std::size_t>(-1))
+                return;
+            const int percent = static_cast<int>(std::clamp<std::size_t>(sent * 100 / total, 0, 99));
+            const int bucket = percent / 10;
+            int previous = last_bucket->load(std::memory_order_relaxed);
+            while (bucket > previous) {
+                if (last_bucket->compare_exchange_weak(previous, bucket, std::memory_order_acq_rel))
+                    break;
+            }
+            if (bucket <= previous)
+                return;
+            post_to_session(session_id, alive, [this, percent, octoprint]() {
+                if (m_request == Request::upload_gcode) {
+                    show_status(m_ready, "Uploading G-code",
+                                std::to_string(percent) + "% sent to " +
+                                    (octoprint ? "OctoPrint" : "Moonraker") + " through OrcaSlicer.");
+                }
+            });
+        },
+        [this, alive, session_id, updates, staged](PrinterHostResult result) {
+            post_to_session(session_id, alive,
+                            [this, result = std::move(result), staged]() mutable {
+                                std::error_code cleanup_error;
+                                std::filesystem::remove(staged, cleanup_error);
+                                finish_upload_gcode(std::move(result));
+                            },
+                            [updates]() { updates->release(); });
+        });
+    if (!started) {
+        std::filesystem::remove(staged, error);
         m_request = Request::none;
         set_busy(false);
         m_updates.release();
-        show_status(false, "Upload could not start",
-                    connection.host == PrinterHostType::octoprint
-                        ? "Check the OctoPrint address and try again."
-                        : "Check the Moonraker address and try again.");
+        show_status(false, "Printer backend unavailable",
+                    "The native print host client is unavailable in this web build.");
     }
+}
+
+void DevicePanel::finish_upload_gcode(PrinterHostResult result)
+{
+    m_request = Request::none;
+    if (result.ok) {
+        m_print_state = "printing";
+        show_status(true, "Print started", result.message);
+    } else {
+        show_status(false, "G-code upload failed", result.message);
+    }
+    set_busy(false);
 }
 
 void DevicePanel::pause_print()

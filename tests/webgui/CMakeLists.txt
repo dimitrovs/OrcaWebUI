@@ -12,8 +12,9 @@ target_link_libraries(${_TEST_NAME}_tests
 if (TARGET libslic3r)
     target_sources(${_TEST_NAME}_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/libslic3r/AABBMesh.cpp)
     target_include_directories(${_TEST_NAME}_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/libslic3r)
-    target_link_libraries(${_TEST_NAME}_tests libslic3r nanosvg)
+    target_link_libraries(${_TEST_NAME}_tests libslic3r nanosvg orcaslicer_webgui_printers)
     target_compile_definitions(${_TEST_NAME}_tests PRIVATE ORCA_WEBGUI_HAS_LIBSLIC3R=1)
+    target_sources(${_TEST_NAME}_tests PRIVATE test_printer_host.cpp)
 endif ()
 
 set_property(TARGET ${_TEST_NAME}_tests PROPERTY FOLDER "tests")

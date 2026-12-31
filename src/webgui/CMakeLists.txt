@@ -159,6 +159,28 @@ if (TARGET libslic3r)
     )
 endif ()
 
+if (TARGET libslic3r)
+    add_library(orcaslicer_webgui_printers STATIC
+        printer/PrinterHostJob.cpp
+        printer/PrintHostCompat.cpp
+        ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/Http.cpp
+        ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/Moonraker.cpp
+        ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/OctoPrint.cpp
+    )
+    target_include_directories(orcaslicer_webgui_printers BEFORE PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/printer/compat
+    )
+    target_include_directories(orcaslicer_webgui_printers PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/slic3r
+        ${CMAKE_SOURCE_DIR}/src/slic3r/Utils
+    )
+    target_compile_features(orcaslicer_webgui_printers PUBLIC cxx_std_17)
+    target_link_libraries(orcaslicer_webgui_printers PRIVATE
+        libslic3r libcurl OpenSSL::SSL OpenSSL::Crypto
+    )
+endif ()
+
 add_executable(OrcaSlicerWeb
     main.cpp
     ApplicationFrame.cpp
@@ -177,6 +199,8 @@ if (TARGET libslic3r)
     # libslic3r_cgal; keep the web executable independent of that link order.
     target_sources(OrcaSlicerWeb PRIVATE ../libslic3r/AABBMesh.cpp)
     target_include_directories(OrcaSlicerWeb PRIVATE ../libslic3r)
+else ()
+    target_sources(OrcaSlicerWeb PRIVATE printer/PrinterHostUnavailable.cpp)
 endif ()
 target_include_directories(OrcaSlicerWeb PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(OrcaSlicerWeb PRIVATE cxx_std_17)
@@ -203,7 +227,7 @@ target_link_libraries(OrcaSlicerWeb PRIVATE
     Threads::Threads
 )
 if (TARGET libslic3r)
-    target_link_libraries(OrcaSlicerWeb PRIVATE libslic3r nanosvg)
+    target_link_libraries(OrcaSlicerWeb PRIVATE libslic3r nanosvg orcaslicer_webgui_printers)
     target_compile_definitions(OrcaSlicerWeb PRIVATE ORCA_WEBGUI_HAS_LIBSLIC3R=1)
 endif ()
 

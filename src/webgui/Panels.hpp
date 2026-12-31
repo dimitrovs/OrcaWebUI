@@ -7,6 +7,7 @@
 #include "model/WebPreferences.hpp"
 #include "model/WebShortcuts.hpp"
 #include "model/SessionOutput.hpp"
+#include "printer/PrinterHostJob.hpp"
 #include "engine/SliceJob.hpp"
 #include "engine/SliceViewState.hpp"
 #include "engine/ProjectFileJob.hpp"
@@ -618,8 +619,10 @@ private:
     };
 
     void test_connection();
+    void finish_test_connection(PrinterHostResult result);
     void refresh_status();
     void upload_gcode();
+    void finish_upload_gcode(PrinterHostResult result);
     void pause_print();
     void cancel_print();
     void resume_print();
@@ -651,6 +654,8 @@ private:
     SessionStore&             m_store;
     Wt::Http::Client&         m_client;
     SessionUpdates&           m_updates;
+    std::shared_ptr<std::atomic_bool> m_alive;
+    PrinterHostJob            m_printer_job;
     Wt::Signals::connection   m_client_connection;
     Wt::WLineEdit*            m_endpoint{nullptr};
     Wt::WPasswordEdit*        m_api_key{nullptr};

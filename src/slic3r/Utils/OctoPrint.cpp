@@ -32,8 +32,10 @@
 #include "slic3r/GUI/format.hpp"
 #include "Http.hpp"
 #include "libslic3r/AppConfig.hpp"
+#ifdef WIN32
 #include "Bonjour.hpp"
 #include "slic3r/GUI/BonjourDialog.hpp"
+#endif
 #include <boost/asio/ip/address.hpp>
 #include <cstddef>
 

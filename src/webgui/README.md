@@ -469,15 +469,19 @@ to each toolpath vertex. A compact legend reports the active numeric range.
 
 The Device panel connects to Moonraker/Klipper HTTP endpoints. Connection
 credentials remain in the Wt session, are sent as `X-Api-Key`, and are never
-written to projects or displayed in status text. Connection checks and printer
-status refreshes use Wt's asynchronous HTTP client. A successful slice becomes
-the current printable G-code, and the Device panel can also accept a local
-`.gcode` file. Uploads use Moonraker's multipart endpoint with start-on-upload,
-followed by pause, resume, and cancel controls. In-browser uploads are capped at 64 MiB.
-The host selector also supports OctoPrint. OctoPrint connections use
-`/api/version` for reachability, `/api/printer` for state and nozzle/bed
-temperatures, multipart `/api/files/local` uploads with `select=true` and
-`print=true`, and `/api/job` commands for pause, resume and cancel. Moonraker's
+written to projects or displayed in status text. Connection checks and G-code
+uploads run OrcaSlicer's upstream `PrintHost` implementations for Moonraker and
+OctoPrint instead of duplicating their request formats. The synchronous host
+clients run on a background worker, and progress plus completion are marshalled
+back to the Wt session; printer traffic never runs from browser JavaScript or
+exposes the API key to the browser. A successful slice becomes the current
+printable G-code, and the Device panel can also accept a local `.gcode` file.
+Uploads request start-on-upload, followed by pause, resume, and cancel controls.
+Server uploads are capped at 64 MiB.
+Status refreshes, Moonraker queue/history/webcam operations, and direct printer
+controls continue to use Wt's asynchronous server-side HTTP client. OctoPrint
+status uses `/api/printer` with nozzle/bed temperatures, and `/api/job`
+commands handle pause, resume and cancel. Moonraker's
 queue, history, webcam, console and motion panels are hidden while OctoPrint is
 selected because those controls use Moonraker-specific APIs.
 The print queue can be refreshed, started, and edited by removing a selected
