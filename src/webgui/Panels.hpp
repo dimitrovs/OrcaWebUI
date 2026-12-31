@@ -627,7 +627,8 @@ class DevicePanel final : public Wt::WContainerWidget
 {
 public:
     DevicePanel(SessionStore& store, PrinterConnectionSettings& settings, SessionOutputSettings& output,
-                Wt::Http::Client& client, SessionUpdates& session_updates);
+                Wt::Http::Client& client, SessionUpdates& session_updates,
+                std::function<void()> persist_connection = {});
     ~DevicePanel() override;
 
 private:
@@ -690,6 +691,7 @@ private:
     SessionStore&             m_store;
     Wt::Http::Client&         m_client;
     SessionUpdates&           m_updates;
+    std::function<void()>     m_persist_connection;
     std::shared_ptr<std::atomic_bool> m_alive;
     PrinterHostJob            m_printer_job;
     Wt::Signals::connection   m_client_connection;

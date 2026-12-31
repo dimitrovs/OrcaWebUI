@@ -12,8 +12,46 @@ const char* printer_host_name(PrinterHostType host)
     case PrinterHostType::octoprint: return "OctoPrint";
     case PrinterHostType::prusalink: return "PrusaLink";
     case PrinterHostType::prusaconnect: return "PrusaConnect";
+    case PrinterHostType::duet: return "Duet";
+    case PrinterHostType::astrobox: return "AstroBox";
+    case PrinterHostType::esp3d: return "ESP3D";
+    case PrinterHostType::flashair: return "FlashAir";
     }
     return "Printer";
+}
+
+const char* printer_host_cookie_value(PrinterHostType host)
+{
+    switch (host) {
+    case PrinterHostType::moonraker: return "moonraker";
+    case PrinterHostType::octoprint: return "octoprint";
+    case PrinterHostType::prusalink: return "prusalink";
+    case PrinterHostType::prusaconnect: return "prusaconnect";
+    case PrinterHostType::duet: return "duet";
+    case PrinterHostType::astrobox: return "astrobox";
+    case PrinterHostType::esp3d: return "esp3d";
+    case PrinterHostType::flashair: return "flashair";
+    }
+    return "moonraker";
+}
+
+bool parse_printer_host_cookie(const std::string& value, PrinterHostType& host)
+{
+    for (PrinterHostType candidate : {PrinterHostType::moonraker, PrinterHostType::octoprint,
+                                      PrinterHostType::prusalink, PrinterHostType::prusaconnect,
+                                      PrinterHostType::duet, PrinterHostType::astrobox,
+                                      PrinterHostType::esp3d, PrinterHostType::flashair}) {
+        if (value == printer_host_cookie_value(candidate)) {
+            host = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool printer_host_starts_print(PrinterHostType host)
+{
+    return host != PrinterHostType::flashair;
 }
 
 NormalizedEndpoint normalize_printer_endpoint(const std::string& input, PrinterHostType host_type)
@@ -41,6 +79,10 @@ NormalizedEndpoint normalize_printer_endpoint(const std::string& input, PrinterH
         result.error = std::string("Enter an http:// or https:// ") +
                        printer_host_name(host_type) +
                        " address without credentials, a query, or a fragment.";
+        return result;
+    }
+    if (host_type == PrinterHostType::esp3d && https) {
+        result.error = "ESP3D addresses must use http:// because its print host client does not support HTTPS.";
         return result;
     }
 

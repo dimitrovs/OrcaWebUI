@@ -520,6 +520,15 @@ authentication and start-after-upload requests. Live status, pause, resume and
 cancel controls remain limited to Moonraker and OctoPrint because the web panel
 does not yet implement the PrusaLink monitoring API. Both newer host choices
 persist in the bounded HttpOnly connection preference cookie.
+Duet, AstroBox, ESP3D and FlashAir connections use their upstream `PrintHost`
+clients for testing and uploads as well. Duet accepts its password through the
+API-key field, AstroBox uses an API key, and ESP3D strips the canonical URL
+scheme before handing its host to the client (which requires an HTTP endpoint).
+Uploads to Duet, AstroBox and ESP3D request start-after-upload, while FlashAir
+stores the G-code on its SD card without claiming that a print started. Their
+selected host values survive browser reloads in the same HttpOnly cookie; live
+monitoring and direct pause/resume/cancel controls remain limited to the host
+types whose monitoring APIs have been ported to Wt.
 The print queue can be refreshed, started, and edited by removing a selected
 job through Moonraker's queue endpoints. Recent job history can be refreshed
 through Moonraker's history API. Discovered webcam snapshots are fetched by the

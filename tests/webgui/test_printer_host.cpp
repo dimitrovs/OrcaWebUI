@@ -202,6 +202,51 @@ std::string prusaconnect_response(const HttpRequest& request)
     throw std::runtime_error("Unexpected PrusaConnect request: " + request.method + " " + request.target);
 }
 
+std::string duet_response(const HttpRequest& request)
+{
+    if (request.method == "GET" && request.target.rfind("/rr_connect?", 0) == 0)
+        return R"({"err":0})";
+    if (request.method == "GET" && request.target == "/rr_disconnect")
+        return R"({"err":0})";
+    if (request.method == "POST" && request.target.rfind("/rr_upload?", 0) == 0)
+        return R"({"err":0})";
+    if (request.method == "GET" && request.target.rfind("/rr_gcode?", 0) == 0 &&
+        request.target.find("M32") != std::string::npos)
+        return R"({"err":0})";
+    throw std::runtime_error("Unexpected Duet request: " + request.method + " " + request.target);
+}
+
+std::string astrobox_response(const HttpRequest& request)
+{
+    if (request.method == "GET" && request.target == "/api/version")
+        return R"({"api":"1","text":"AstroBox 1.3"})";
+    if (request.method == "POST" && request.target == "/api/files/local")
+        return R"({"done":true})";
+    throw std::runtime_error("Unexpected AstroBox request: " + request.method + " " + request.target);
+}
+
+std::string esp3d_response(const HttpRequest& request)
+{
+    if (request.method == "GET" && request.target.rfind("/command?plain=", 0) == 0)
+        return "ok";
+    if (request.method == "POST" && request.target == "/upload_serial")
+        return "ok";
+    throw std::runtime_error("Unexpected ESP3D request: " + request.method + " " + request.target);
+}
+
+std::string flashair_response(const HttpRequest& request)
+{
+    if (request.method == "GET" && request.target == "/command.cgi?op=118")
+        return "1";
+    if (request.method == "GET" && request.target.rfind("/upload.cgi?WRITEPROTECT=ON&FTIME=", 0) == 0)
+        return "SUCCESS";
+    if (request.method == "GET" && request.target.rfind("/upload.cgi?UPDIR=", 0) == 0)
+        return "SUCCESS";
+    if (request.method == "POST" && request.target == "/upload.cgi")
+        return "SUCCESS";
+    throw std::runtime_error("Unexpected FlashAir request: " + request.method + " " + request.target);
+}
+
 std::filesystem::path make_gcode_file()
 {
     static std::atomic<unsigned> next{1};
@@ -350,6 +395,137 @@ TEST_CASE("PrusaConnect test and upload use Orca's print host client", "[WebGuiP
     CHECK(requests[2].body.find("name=\"to_print\"\r\n\r\nTrue") != std::string::npos);
     CHECK(requests[2].body.find("filename=\"demo.gcode\"") != std::string::npos);
     CHECK(requests[2].body.find("G28") != std::string::npos);
+    std::error_code error;
+    std::filesystem::remove(gcode, error);
+}
+
+TEST_CASE("Duet test and upload use Orca's print host client", "[WebGuiPrinter]")
+{
+    LoopbackHostServer server(6, duet_response);
+    const std::filesystem::path gcode = make_gcode_file();
+    const orca::web::PrinterHostRequest request{
+        orca::web::PrinterHostType::duet, server.endpoint(), "duet-secret"};
+
+    const orca::web::PrinterHostResult test = orca::web::test_printer_host(request);
+    CHECK(test.ok);
+    CHECK(test.message.find("Duet") != std::string::npos);
+
+    const orca::web::PrinterHostResult upload =
+        orca::web::upload_printer_file(request, gcode, "demo.gcode");
+    CHECK(upload.ok);
+    CHECK(upload.message.find("print was started") != std::string::npos);
+
+    const auto requests = server.wait();
+    REQUIRE(requests.size() == 6);
+    CHECK(requests[0].method == "GET");
+    CHECK(requests[0].target.find("/rr_connect?password=duet-secret") == 0);
+    CHECK(requests[1].target == "/rr_disconnect");
+    CHECK(requests[2].target.find("/rr_connect?password=duet-secret") == 0);
+    CHECK(requests[3].method == "POST");
+    CHECK(requests[3].target.rfind("/rr_upload?", 0) == 0);
+    CHECK(requests[3].body.find("G28") != std::string::npos);
+    CHECK(requests[4].method == "GET");
+    CHECK(requests[4].target.find("/rr_gcode?") == 0);
+    CHECK(requests[4].target.find("M32") != std::string::npos);
+    CHECK(requests[5].target == "/rr_disconnect");
+    std::error_code error;
+    std::filesystem::remove(gcode, error);
+}
+
+TEST_CASE("AstroBox test and upload use Orca's print host client", "[WebGuiPrinter]")
+{
+    LoopbackHostServer server(3, astrobox_response);
+    const std::filesystem::path gcode = make_gcode_file();
+    const orca::web::PrinterHostRequest request{
+        orca::web::PrinterHostType::astrobox, server.endpoint(), "astrobox-secret"};
+
+    const orca::web::PrinterHostResult test = orca::web::test_printer_host(request);
+    CHECK(test.ok);
+    CHECK(test.message.find("AstroBox") != std::string::npos);
+
+    const orca::web::PrinterHostResult upload =
+        orca::web::upload_printer_file(request, gcode, "demo.gcode");
+    CHECK(upload.ok);
+
+    const auto requests = server.wait();
+    REQUIRE(requests.size() == 3);
+    CHECK(requests[0].method == "GET");
+    CHECK(requests[0].target == "/api/version");
+    check_header(requests[0], "X-Api-Key: astrobox-secret");
+    CHECK(requests[1].method == "GET");
+    CHECK(requests[1].target == "/api/version");
+    CHECK(requests[2].method == "POST");
+    CHECK(requests[2].target == "/api/files/local");
+    check_header(requests[2], "X-Api-Key: astrobox-secret");
+    check_upload_body(requests[2]);
+    std::error_code error;
+    std::filesystem::remove(gcode, error);
+}
+
+TEST_CASE("ESP3D test and upload use Orca's print host client", "[WebGuiPrinter]")
+{
+    LoopbackHostServer server(4, esp3d_response);
+    const std::filesystem::path gcode = make_gcode_file();
+    const orca::web::PrinterHostRequest request{
+        orca::web::PrinterHostType::esp3d, server.endpoint(), {}};
+
+    const orca::web::PrinterHostResult test = orca::web::test_printer_host(request);
+    CHECK(test.ok);
+    CHECK(test.message.find("ESP3D") != std::string::npos);
+
+    const orca::web::PrinterHostResult upload =
+        orca::web::upload_printer_file(request, gcode, "demo.gcode");
+    CHECK(upload.ok);
+
+    const auto requests = server.wait();
+    REQUIRE(requests.size() == 4);
+    CHECK(requests[0].method == "GET");
+    CHECK(requests[0].target.find("/command?plain=") == 0);
+    CHECK(requests[0].target.find("M105") != std::string::npos);
+    CHECK(requests[1].method == "POST");
+    CHECK(requests[1].target == "/upload_serial");
+    CHECK(requests[1].body.find("filename=\"demo.gco\"") != std::string::npos);
+    CHECK(requests[1].body.find("G28") != std::string::npos);
+    CHECK(requests[2].method == "GET");
+    CHECK(requests[2].target.find("/command?plain=") == 0);
+    CHECK(requests[2].target.find("M23") != std::string::npos);
+    CHECK(requests[3].method == "GET");
+    CHECK(requests[3].target.find("/command?plain=") == 0);
+    CHECK(requests[3].target.find("M24") != std::string::npos);
+    std::error_code error;
+    std::filesystem::remove(gcode, error);
+}
+
+TEST_CASE("FlashAir test and upload use Orca's print host client", "[WebGuiPrinter]")
+{
+    LoopbackHostServer server(5, flashair_response);
+    const std::filesystem::path gcode = make_gcode_file();
+    const orca::web::PrinterHostRequest request{
+        orca::web::PrinterHostType::flashair, server.endpoint(), {}};
+
+    const orca::web::PrinterHostResult test = orca::web::test_printer_host(request);
+    CHECK(test.ok);
+    CHECK(test.message.find("FlashAir") != std::string::npos);
+
+    const orca::web::PrinterHostResult upload =
+        orca::web::upload_printer_file(request, gcode, "demo.gcode");
+    CHECK(upload.ok);
+    CHECK(upload.message == "The G-code was uploaded.");
+
+    const auto requests = server.wait();
+    REQUIRE(requests.size() == 5);
+    CHECK(requests[0].method == "GET");
+    CHECK(requests[0].target == "/command.cgi?op=118");
+    CHECK(requests[1].method == "GET");
+    CHECK(requests[1].target == "/command.cgi?op=118");
+    CHECK(requests[2].method == "GET");
+    CHECK(requests[2].target.rfind("/upload.cgi?WRITEPROTECT=ON&FTIME=", 0) == 0);
+    CHECK(requests[3].method == "GET");
+    CHECK(requests[3].target.rfind("/upload.cgi?UPDIR=", 0) == 0);
+    CHECK(requests[4].method == "POST");
+    CHECK(requests[4].target == "/upload.cgi");
+    CHECK(requests[4].body.find("filename=\"demo.gcode\"") != std::string::npos);
+    CHECK(requests[4].body.find("G28") != std::string::npos);
     std::error_code error;
     std::filesystem::remove(gcode, error);
 }

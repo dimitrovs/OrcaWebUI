@@ -169,6 +169,10 @@ if (TARGET libslic3r)
         printer/PrinterHostJob.cpp
         printer/PrintHostCompat.cpp
         ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/Http.cpp
+        ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/AstroBox.cpp
+        ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/Duet.cpp
+        ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/ESP3D.cpp
+        ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/FlashAir.cpp
         ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/Moonraker.cpp
         ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/OctoPrint.cpp
     )

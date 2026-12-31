@@ -15,6 +15,19 @@
 namespace orca::web {
 namespace {
 
+std::string upstream_endpoint(const PrinterHostRequest& request)
+{
+    // ESP3D's client always prepends http:// to print_host. The Wt connection
+    // model stores canonical HTTP(S) URLs, so pass it only the authority here.
+    if (request.host == PrinterHostType::esp3d) {
+        if (request.endpoint.rfind("http://", 0) == 0)
+            return request.endpoint.substr(7);
+        if (request.endpoint.rfind("https://", 0) == 0)
+            return request.endpoint.substr(8);
+    }
+    return request.endpoint;
+}
+
 std::unique_ptr<Slic3r::PrintHost> make_print_host(const PrinterHostRequest& request)
 {
     Slic3r::DynamicPrintConfig config;
@@ -24,9 +37,13 @@ std::unique_ptr<Slic3r::PrintHost> make_print_host(const PrinterHostRequest& req
     case PrinterHostType::octoprint: host_type = Slic3r::htOctoPrint; break;
     case PrinterHostType::prusalink: host_type = Slic3r::htPrusaLink; break;
     case PrinterHostType::prusaconnect: host_type = Slic3r::htPrusaConnect; break;
+    case PrinterHostType::duet: host_type = Slic3r::htDuet; break;
+    case PrinterHostType::astrobox: host_type = Slic3r::htAstroBox; break;
+    case PrinterHostType::esp3d: host_type = Slic3r::htESP3D; break;
+    case PrinterHostType::flashair: host_type = Slic3r::htFlashAir; break;
     }
     config.set_key_value("host_type", new Slic3r::ConfigOptionEnum<Slic3r::PrintHostType>(host_type));
-    config.set_key_value("print_host", new Slic3r::ConfigOptionString(request.endpoint));
+    config.set_key_value("print_host", new Slic3r::ConfigOptionString(upstream_endpoint(request)));
     config.set_key_value("printhost_apikey", new Slic3r::ConfigOptionString(request.api_key));
     config.set_key_value("printhost_cafile", new Slic3r::ConfigOptionString());
     config.set_key_value("printhost_authorization_type",
@@ -105,7 +122,11 @@ PrinterHostResult upload_printer_file(const PrinterHostRequest& request,
         upload.source_path = boost::filesystem::path(source_path.string());
         upload.upload_path = boost::filesystem::path(upload_name);
         upload.storage = request.host == PrinterHostType::moonraker ? "gcodes" : std::string();
-        upload.post_action = Slic3r::PrintHostPostUploadAction::StartPrint;
+        const bool starts_print = host->get_post_upload_actions().has(Slic3r::PrintHostPostUploadAction::StartPrint);
+        upload.post_action = starts_print ? Slic3r::PrintHostPostUploadAction::StartPrint
+                                          : Slic3r::PrintHostPostUploadAction::None;
+        if (request.host == PrinterHostType::flashair)
+            upload.upload_path = boost::filesystem::path("/") / upload_name;
 
         std::string host_error;
         std::string host_info;
@@ -136,7 +157,10 @@ PrinterHostResult upload_printer_file(const PrinterHostRequest& request,
             return result;
         }
         result.ok = true;
-        result.message = host_info.empty() ? "The G-code was uploaded and the print was started." : host_info;
+        result.message = !host_info.empty()
+                             ? host_info
+                             : (starts_print ? "The G-code was uploaded and the print was started."
+                                             : "The G-code was uploaded.");
     } catch (const std::exception& error) {
         result.ok = false;
         result.message = error.what();

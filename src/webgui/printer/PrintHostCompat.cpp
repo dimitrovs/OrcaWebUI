@@ -2,6 +2,10 @@
 
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/Utils/AstroBox.hpp"
+#include "slic3r/Utils/Duet.hpp"
+#include "slic3r/Utils/ESP3D.hpp"
+#include "slic3r/Utils/FlashAir.hpp"
 #include "slic3r/Utils/Moonraker.hpp"
 #include "slic3r/Utils/OctoPrint.hpp"
 
@@ -55,6 +59,10 @@ PrintHost* PrintHost::get_print_host(DynamicPrintConfig* config)
     case htPrusaConnect: return new PrusaConnect(config);
     case htMoonraker: return new Moonraker(config);
     case htOctoPrint: return new OctoPrint(config);
+    case htDuet: return new Duet(config);
+    case htAstroBox: return new AstroBox(config);
+    case htESP3D: return new ESP3D(config);
+    case htFlashAir: return new FlashAir(config);
     default: return nullptr;
     }
 }

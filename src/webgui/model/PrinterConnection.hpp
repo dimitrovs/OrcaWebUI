@@ -12,6 +12,10 @@ enum class PrinterHostType
     octoprint,
     prusalink,
     prusaconnect,
+    duet,
+    astrobox,
+    esp3d,
+    flashair,
 };
 
 struct PrinterConnection
@@ -38,6 +42,9 @@ NormalizedEndpoint normalize_octoprint_endpoint(const std::string& input);
 NormalizedEndpoint normalize_printer_endpoint(const std::string& input, PrinterHostType host);
 std::string resolve_endpoint_url(const std::string& endpoint, const std::string& reference);
 const char* printer_host_name(PrinterHostType host);
+const char* printer_host_cookie_value(PrinterHostType host);
+bool parse_printer_host_cookie(const std::string& value, PrinterHostType& host);
+bool printer_host_starts_print(PrinterHostType host);
 
 class PrinterConnectionSettings
 {

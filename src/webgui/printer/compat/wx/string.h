@@ -23,6 +23,7 @@ public:
     static wxString FromUTF8(const std::string& value) { return wxString(value); }
 
     const std::string& utf8() const { return m_value; }
+    const std::string& ToUTF8() const { return m_value; }
     std::string ToStdString() const { return m_value; }
     const char* data() const { return m_value.c_str(); }
     bool empty() const { return m_value.empty(); }

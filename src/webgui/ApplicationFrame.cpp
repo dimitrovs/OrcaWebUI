@@ -641,7 +641,10 @@ void ApplicationFrame::show_workspace(Workspace workspace)
     }
     case Workspace::device:
         m_content->addNew<DevicePanel>(m_store, m_printer_connection, m_session_output, m_device_client,
-                                       m_session_updates);
+                                       m_session_updates, [this]() {
+                                           store_connection_preferences(
+                                               m_printer_connection.snapshot(), m_web_preferences.snapshot());
+                                       });
         break;
     case Workspace::project:
         m_project_panel = m_content->addNew<ProjectPanel>(
@@ -1598,14 +1601,9 @@ void ApplicationFrame::load_connection_preferences()
     load_bool("orca_webcam_refresh", connection.webcam_auto_refresh);
     load_interval("orca_webcam_interval", connection.webcam_refresh_seconds);
     if (const std::string* host = application->environment().getCookie("orca_printer_host")) {
-        if (*host == "octoprint")
-            connection.host = PrinterHostType::octoprint;
-        else if (*host == "prusalink")
-            connection.host = PrinterHostType::prusalink;
-        else if (*host == "prusaconnect")
-            connection.host = PrinterHostType::prusaconnect;
-        else if (*host == "moonraker")
-            connection.host = PrinterHostType::moonraker;
+        PrinterHostType saved_host = PrinterHostType::moonraker;
+        if (parse_printer_host_cookie(*host, saved_host))
+            connection.host = saved_host;
     }
     m_printer_connection.set(std::move(connection));
     WebPreferencesState preferences = m_web_preferences.snapshot();
@@ -1724,10 +1722,7 @@ void ApplicationFrame::store_connection_preferences(const PrinterConnection& con
     };
     store("orca_status_refresh", connection.status_auto_refresh ? "1" : "0");
     store("orca_status_interval", std::to_string(connection.status_refresh_seconds));
-    store("orca_printer_host", connection.host == PrinterHostType::octoprint ? "octoprint"
-                                 : connection.host == PrinterHostType::prusalink ? "prusalink"
-                                 : connection.host == PrinterHostType::prusaconnect ? "prusaconnect"
-                                                                                   : "moonraker");
+    store("orca_printer_host", printer_host_cookie_value(connection.host));
     store("orca_webcam_refresh", connection.webcam_auto_refresh ? "1" : "0");
     store("orca_webcam_interval", std::to_string(connection.webcam_refresh_seconds));
     store("orca_color_theme", preferences.color_theme == ColorTheme::dark ? "dark"

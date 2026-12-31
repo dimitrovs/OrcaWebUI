@@ -8883,6 +8883,10 @@ int printer_host_combo_index(PrinterHostType host)
     case PrinterHostType::octoprint: return 1;
     case PrinterHostType::prusalink: return 2;
     case PrinterHostType::prusaconnect: return 3;
+    case PrinterHostType::duet: return 4;
+    case PrinterHostType::astrobox: return 5;
+    case PrinterHostType::esp3d: return 6;
+    case PrinterHostType::flashair: return 7;
     }
     return 0;
 }
@@ -8893,6 +8897,10 @@ PrinterHostType printer_host_from_combo_index(int index)
     case 1: return PrinterHostType::octoprint;
     case 2: return PrinterHostType::prusalink;
     case 3: return PrinterHostType::prusaconnect;
+    case 4: return PrinterHostType::duet;
+    case 5: return PrinterHostType::astrobox;
+    case 6: return PrinterHostType::esp3d;
+    case 7: return PrinterHostType::flashair;
     default: return PrinterHostType::moonraker;
     }
 }
@@ -8910,12 +8918,14 @@ bool printer_host_has_direct_job_control(PrinterHostType host)
 } // namespace
 
 DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& settings, SessionOutputSettings& output,
-                         Wt::Http::Client& client, SessionUpdates& session_updates)
+                         Wt::Http::Client& client, SessionUpdates& session_updates,
+                         std::function<void()> persist_connection)
     : m_settings(settings),
       m_output(output),
       m_store(store),
       m_client(client),
       m_updates(session_updates),
+      m_persist_connection(std::move(persist_connection)),
       m_alive(std::make_shared<std::atomic_bool>(true))
 {
     addStyleClass("workspace workspace-device");
@@ -8936,6 +8946,10 @@ DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& setting
     m_host_combo->addItem("OctoPrint");
     m_host_combo->addItem("PrusaLink");
     m_host_combo->addItem("PrusaConnect");
+    m_host_combo->addItem("Duet");
+    m_host_combo->addItem("AstroBox");
+    m_host_combo->addItem("ESP3D");
+    m_host_combo->addItem("FlashAir");
     m_host_combo->setCurrentIndex(printer_host_combo_index(saved.host));
     m_host_combo->changed().connect([this]() {
         PrinterConnection connection = m_settings.snapshot();
@@ -8947,6 +8961,8 @@ DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& setting
         }
         connection.ready = false;
         m_settings.set(connection);
+        if (m_persist_connection)
+            m_persist_connection();
         m_ready = false;
         m_print_state.clear();
         reset_monitor();
@@ -8962,7 +8978,7 @@ DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& setting
     m_endpoint->addStyleClass("override-input device-endpoint");
     m_endpoint->setPlaceholderText("http://printer.local:7125");
 
-    add_text(*form, "API key (optional)", "override-label");
+    add_text(*form, "API key / password (optional)", "override-label");
     m_api_key = form->addNew<Wt::WPasswordEdit>();
     m_api_key->addStyleClass("override-input device-api-key");
     m_api_key->setPlaceholderText("Stored only in this browser session");
@@ -9224,6 +9240,10 @@ void DevicePanel::update_host_controls()
         case PrinterHostType::octoprint: m_form_title->setText("OctoPrint connection"); break;
         case PrinterHostType::prusalink: m_form_title->setText("PrusaLink connection"); break;
         case PrinterHostType::prusaconnect: m_form_title->setText("PrusaConnect connection"); break;
+        case PrinterHostType::duet: m_form_title->setText("Duet connection"); break;
+        case PrinterHostType::astrobox: m_form_title->setText("AstroBox connection"); break;
+        case PrinterHostType::esp3d: m_form_title->setText("ESP3D connection"); break;
+        case PrinterHostType::flashair: m_form_title->setText("FlashAir connection"); break;
         }
     }
     if (m_form_description) {
@@ -9240,6 +9260,18 @@ void DevicePanel::update_host_controls()
         case PrinterHostType::prusaconnect:
             m_form_description->setText("Test and send files through OrcaSlicer's PrusaConnect print host client.");
             break;
+        case PrinterHostType::duet:
+            m_form_description->setText("Test and send files through OrcaSlicer's Duet print host client.");
+            break;
+        case PrinterHostType::astrobox:
+            m_form_description->setText("Test and send files through OrcaSlicer's AstroBox print host client.");
+            break;
+        case PrinterHostType::esp3d:
+            m_form_description->setText("Test and send files through OrcaSlicer's ESP3D print host client.");
+            break;
+        case PrinterHostType::flashair:
+            m_form_description->setText("Upload G-code files through OrcaSlicer's FlashAir print host client.");
+            break;
         }
     }
     if (m_endpoint) {
@@ -9248,6 +9280,10 @@ void DevicePanel::update_host_controls()
         case PrinterHostType::octoprint: m_endpoint->setPlaceholderText("http://octoprint.local"); break;
         case PrinterHostType::prusalink: m_endpoint->setPlaceholderText("http://prusalink.local"); break;
         case PrinterHostType::prusaconnect: m_endpoint->setPlaceholderText("https://connect.prusa3d.com"); break;
+        case PrinterHostType::duet: m_endpoint->setPlaceholderText("http://duet.local"); break;
+        case PrinterHostType::astrobox: m_endpoint->setPlaceholderText("http://astrobox.local"); break;
+        case PrinterHostType::esp3d: m_endpoint->setPlaceholderText("http://esp3d.local"); break;
+        case PrinterHostType::flashair: m_endpoint->setPlaceholderText("http://flashair.local"); break;
         }
     }
     if (!m_ready && m_status_detail)
@@ -9265,6 +9301,8 @@ void DevicePanel::update_host_controls()
         m_refresh_button->setHidden(!has_status);
     if (m_status_auto_refresh)
         m_status_auto_refresh->setHidden(!has_status);
+    if (m_upload_print_button)
+        m_upload_print_button->setText(printer_host_starts_print(host_type) ? "Upload and start" : "Upload G-code");
     for (Wt::WPushButton* button : {m_pause_button, m_resume_button, m_cancel_button}) {
         if (button)
             button->setHidden(!has_job_control);
@@ -9484,8 +9522,9 @@ void DevicePanel::finish_upload_gcode(PrinterHostResult result)
 {
     m_request = Request::none;
     if (result.ok) {
-        m_print_state = "printing";
-        show_status(true, "Print started", result.message);
+        const bool starts_print = printer_host_starts_print(m_settings.snapshot().host);
+        m_print_state = starts_print ? "printing" : std::string{};
+        show_status(true, starts_print ? "Print started" : "G-code uploaded", result.message);
     } else {
         show_status(false, "G-code upload failed", result.message);
     }

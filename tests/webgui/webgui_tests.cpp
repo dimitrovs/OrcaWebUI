@@ -1997,10 +1997,39 @@ TEST_CASE("Moonraker endpoints are restricted to normalized HTTP addresses", "[W
     CHECK_FALSE(invalid_octoprint.valid);
     CHECK(invalid_octoprint.error.find("OctoPrint") != std::string::npos);
     CHECK(std::string(orca::web::printer_host_name(orca::web::PrinterHostType::prusalink)) == "PrusaLink");
+    CHECK(std::string(orca::web::printer_host_name(orca::web::PrinterHostType::duet)) == "Duet");
+    CHECK(std::string(orca::web::printer_host_name(orca::web::PrinterHostType::astrobox)) == "AstroBox");
+    CHECK(std::string(orca::web::printer_host_name(orca::web::PrinterHostType::esp3d)) == "ESP3D");
+    CHECK(std::string(orca::web::printer_host_name(orca::web::PrinterHostType::flashair)) == "FlashAir");
     const auto prusa = orca::web::normalize_printer_endpoint("https://prusa.example/api/",
                                                              orca::web::PrinterHostType::prusaconnect);
     REQUIRE(prusa.valid);
     CHECK(prusa.endpoint == "https://prusa.example/api");
+    const auto esp3d = orca::web::normalize_printer_endpoint("http://esp3d.local:80/",
+                                                             orca::web::PrinterHostType::esp3d);
+    REQUIRE(esp3d.valid);
+    CHECK(esp3d.endpoint == "http://esp3d.local:80");
+    CHECK_FALSE(orca::web::normalize_printer_endpoint("https://esp3d.local",
+                                                      orca::web::PrinterHostType::esp3d)
+                    .valid);
+    CHECK_FALSE(orca::web::printer_host_starts_print(orca::web::PrinterHostType::flashair));
+    CHECK(orca::web::printer_host_starts_print(orca::web::PrinterHostType::duet));
+    CHECK(orca::web::printer_host_starts_print(orca::web::PrinterHostType::astrobox));
+    CHECK(orca::web::printer_host_starts_print(orca::web::PrinterHostType::esp3d));
+    for (orca::web::PrinterHostType host : {orca::web::PrinterHostType::moonraker,
+                                            orca::web::PrinterHostType::octoprint,
+                                            orca::web::PrinterHostType::prusalink,
+                                            orca::web::PrinterHostType::prusaconnect,
+                                            orca::web::PrinterHostType::duet,
+                                            orca::web::PrinterHostType::astrobox,
+                                            orca::web::PrinterHostType::esp3d,
+                                            orca::web::PrinterHostType::flashair}) {
+        orca::web::PrinterHostType restored = orca::web::PrinterHostType::moonraker;
+        CHECK(orca::web::parse_printer_host_cookie(orca::web::printer_host_cookie_value(host), restored));
+        CHECK(restored == host);
+    }
+    orca::web::PrinterHostType rejected = orca::web::PrinterHostType::moonraker;
+    CHECK_FALSE(orca::web::parse_printer_host_cookie("unknown", rejected));
     CHECK(orca::web::resolve_endpoint_url("http://printer:7125", "/webcam/?action=snapshot") ==
           "http://printer:7125/webcam/?action=snapshot");
     CHECK(orca::web::resolve_endpoint_url("https://prints.example/api", "/camera/snapshot") ==

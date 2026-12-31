@@ -53,3 +53,7 @@ inline std::string translate_utf8(const wxString& value)
 #ifndef _u8L
 #define _u8L(value) Slic3r::GUI::I18N::translate_utf8(value)
 #endif
+
+#ifndef _utf8
+#define _utf8(value) Slic3r::GUI::I18N::translate_utf8(value)
+#endif
