@@ -19,11 +19,14 @@
 #include <libslic3r/TriangleMesh.hpp>
 #include <libslic3r/calib.hpp>
 
+#include <Eigen/Geometry>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <exception>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -169,7 +172,10 @@ const char* parameter_error_message(Slic3r::CalibParamsError error, Slic3r::Cali
     case Slic3r::CalibParamsError::AccelBelowSpeed:
         return "Each acceleration value must be greater than every speed value.";
     case Slic3r::CalibParamsError::BeltMethod:
-        return "This calibration method is not available on a belt printer.";
+        return mode == Slic3r::CalibMode::Calib_PA_Line ||
+                       mode == Slic3r::CalibMode::Calib_PA_Pattern
+                   ? "PA line and PA pattern calibrations are not enabled for belt printers; use the PA tower instead."
+                   : "This calibration method is not available on a belt printer.";
     case Slic3r::CalibParamsError::Range:
         switch (mode) {
         case Slic3r::CalibMode::Calib_Temp_Tower:
@@ -272,6 +278,188 @@ double nozzle_diameter(const Slic3r::DynamicPrintConfig& config, int extruder_id
     const std::size_t index = std::min<std::size_t>(
         static_cast<std::size_t>(std::max(extruder_id, 0)), option->values.size() - 1);
     return option->values[index] > 0.0 ? option->values[index] : 0.4;
+}
+
+bool belt_calib_rotation_params(const Slic3r::DynamicPrintConfig& config,
+                                double& angle_rad, Slic3r::Vec3d& axis)
+{
+    const auto* belt = config.option<Slic3r::ConfigOptionBool>("belt_printer");
+    if (belt == nullptr || !belt->value)
+        return false;
+    const auto* axis_option =
+        config.option<Slic3r::ConfigOptionEnum<Slic3r::BeltRotationAxis>>("belt_slice_rotation");
+    const auto* angle_option = config.option<Slic3r::ConfigOptionFloat>("belt_slice_rotation_angle");
+    if (axis_option == nullptr || angle_option == nullptr)
+        return false;
+    switch (axis_option->value) {
+    case Slic3r::BeltRotationAxis::X: axis = Slic3r::Vec3d::UnitX(); break;
+    case Slic3r::BeltRotationAxis::Y: axis = Slic3r::Vec3d::UnitY(); break;
+    default: return false;
+    }
+    angle_rad = -Slic3r::Geometry::deg2rad(angle_option->value);
+    return std::abs(angle_rad) > epsilon;
+}
+
+void belt_calib_flip_ringing_tower(Slic3r::Model& model,
+                                   const Slic3r::DynamicPrintConfig& config)
+{
+    double angle_rad = 0.0;
+    Slic3r::Vec3d axis = Slic3r::Vec3d::UnitX();
+    if (belt_calib_rotation_params(config, angle_rad, axis) && !model.objects.empty())
+        model.objects.front()->rotate(M_PI, Slic3r::Vec3d::UnitZ());
+}
+
+bool build_belt_temperature_sectioned(Slic3r::DynamicPrintConfig& config,
+                                      const Slic3r::Calib_Params& params,
+                                      Slic3r::Model& model, double belt_angle_rad,
+                                      std::string& error)
+{
+    constexpr double base_nozzle = 0.4;
+    constexpr double block_height = 10.0;
+    constexpr int temperature_step = 5;
+    const long start_temperature = std::lround(params.start);
+    const long end_temperature = std::lround(params.end);
+    const int block_count =
+        std::max(1, static_cast<int>((start_temperature - end_temperature) / temperature_step) + 1);
+    const double nozzle = nozzle_diameter(config, params.extruder_id);
+    const double nozzle_scale = nozzle / base_nozzle;
+    const std::filesystem::path asset =
+        std::filesystem::path(Slic3r::resources_dir()) / "calib/temperature_tower/temperature_tower.drc";
+
+    model.objects.clear();
+    for (int index = 0; index < block_count; ++index) {
+        Slic3r::Model source = read_model_file(asset.string());
+        if (source.objects.empty() || source.objects.front() == nullptr) {
+            error = "The bundled temperature tower could not be loaded for the belt test.";
+            return false;
+        }
+        const long temperature = start_temperature - static_cast<long>(index) * temperature_step;
+        const double block_bottom =
+            static_cast<double>(std::lround(static_cast<double>(500 - temperature) / temperature_step)) *
+            block_height;
+        const double object_height = source.objects.front()->bounding_box_exact().size().z();
+        if (block_bottom + block_height < object_height &&
+            !cut_horizontal(source, 0, block_bottom + block_height - epsilon,
+                            Slic3r::ModelObjectCutAttribute::KeepLower, error))
+            return false;
+        if (block_bottom > 0.0 &&
+            !cut_horizontal(source, 0, block_bottom + epsilon,
+                            Slic3r::ModelObjectCutAttribute::KeepUpper, error))
+            return false;
+        if (source.objects.empty() || source.objects.front() == nullptr) {
+            error = "A belt temperature block could not be extracted.";
+            return false;
+        }
+
+        Slic3r::ModelObject* object = source.objects.front();
+        if (std::abs(nozzle_scale - 1.0) > epsilon)
+            object->scale(nozzle_scale, nozzle_scale, nozzle_scale);
+        object->name = "temp_" + std::to_string(temperature);
+        object->config.set_key_value("layer_height", new Slic3r::ConfigOptionFloat(nozzle / 2.0));
+        object->config.set_key_value("alternate_extra_wall", new Slic3r::ConfigOptionBool(false));
+        object->config.set_key_value(
+            "seam_slope_type",
+            new Slic3r::ConfigOptionEnum<Slic3r::SeamScarfType>(Slic3r::SeamScarfType::None));
+        object->config.set_key_value("overhang_reverse", new Slic3r::ConfigOptionBool(false));
+        object->config.set_key_value("precise_z_height", new Slic3r::ConfigOptionBool(false));
+        object->ensure_on_bed();
+        if (model.add_object(*object) == nullptr) {
+            error = "The belt temperature block could not be assembled.";
+            return false;
+        }
+    }
+
+    const double cotangent = 1.0 / std::max(0.1, std::tan(std::abs(belt_angle_rad)));
+    double cursor = 20.0;
+    for (Slic3r::ModelObject* object : model.objects) {
+        if (object == nullptr || object->instances.empty())
+            continue;
+        Slic3r::ModelInstance* instance = object->instances.front();
+        const Slic3r::BoundingBoxf3 bounds = object->instance_bounding_box(0);
+        instance->set_offset(Slic3r::Y,
+                             instance->get_offset(Slic3r::Y) + (cursor - bounds.min.y()));
+        object->invalidate_bounding_box();
+        cursor += bounds.size().y() + bounds.size().z() * cotangent + 5.0;
+    }
+
+    set_config_values<int, Slic3r::ConfigOptionInts>(
+        config, "nozzle_temperature_initial_layer", static_cast<int>(start_temperature));
+    set_config_values<int, Slic3r::ConfigOptionInts>(
+        config, "nozzle_temperature", static_cast<int>(start_temperature));
+    config.set_key_value("resonance_avoidance", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("enable_wrapping_detection", new Slic3r::ConfigOptionBool(false));
+    config.set_key_value("initial_layer_print_height", new Slic3r::ConfigOptionFloat(nozzle / 2.0));
+    config.set_key_value("skirt_loops", new Slic3r::ConfigOptionInt(0));
+    return true;
+}
+
+void apply_belt_calibration_mode(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config)
+{
+    double angle_rad = 0.0;
+    Slic3r::Vec3d axis = Slic3r::Vec3d::UnitX();
+    if (!belt_calib_rotation_params(config, angle_rad, axis))
+        return;
+    config.set_key_value("skirt_loops", new Slic3r::ConfigOptionInt(0));
+    const Eigen::Matrix3d cancel_rotation = Eigen::AngleAxisd(angle_rad, axis).toRotationMatrix();
+    std::vector<Slic3r::ModelObject*> rotated;
+    for (Slic3r::ModelObject* object : model.objects) {
+        if (object == nullptr || object->instances.size() != 1)
+            continue;
+        rotated.push_back(object);
+        object->config.set_key_value("enable_support", new Slic3r::ConfigOptionBool(true));
+        object->config.set_key_value(
+            "support_type",
+            new Slic3r::ConfigOptionEnum<Slic3r::SupportType>(Slic3r::SupportType::stTree));
+        object->config.set_key_value(
+            "support_style",
+            new Slic3r::ConfigOptionEnum<Slic3r::SupportMaterialStyle>(
+                Slic3r::SupportMaterialStyle::smsTreeHybrid));
+        object->config.set_key_value("support_on_build_plate_only", new Slic3r::ConfigOptionBool(false));
+        object->config.set_key_value(
+            "support_base_pattern",
+            new Slic3r::ConfigOptionEnum<Slic3r::SupportMaterialPattern>(
+                Slic3r::SupportMaterialPattern::smpRectilinear));
+        object->instances.front()->rotate(cancel_rotation);
+        object->invalidate_bounding_box();
+        object->ensure_on_bed();
+    }
+    if (rotated.size() <= 1)
+        return;
+
+    std::sort(rotated.begin(), rotated.end(), [](const Slic3r::ModelObject* left,
+                                                 const Slic3r::ModelObject* right) {
+        return left->instances.front()->get_offset(Slic3r::Y) <
+               right->instances.front()->get_offset(Slic3r::Y);
+    });
+    std::vector<std::vector<Slic3r::ModelObject*>> rows;
+    double row_y = std::numeric_limits<double>::quiet_NaN();
+    for (Slic3r::ModelObject* object : rotated) {
+        const double y = object->instances.front()->get_offset(Slic3r::Y);
+        if (rows.empty() || y - row_y > 1.0)
+            rows.emplace_back();
+        rows.back().push_back(object);
+        row_y = y;
+    }
+    const double wedge_factor = std::abs(std::tan(angle_rad));
+    double cursor = std::numeric_limits<double>::quiet_NaN();
+    for (std::vector<Slic3r::ModelObject*>& row : rows) {
+        double minimum_y = std::numeric_limits<double>::max();
+        double maximum_y = std::numeric_limits<double>::lowest();
+        for (Slic3r::ModelObject* object : row) {
+            const Slic3r::BoundingBoxf3 bounds = object->instance_bounding_box(0);
+            minimum_y = std::min(minimum_y, bounds.min.y());
+            maximum_y = std::max(maximum_y, bounds.max.y());
+        }
+        if (std::isnan(cursor))
+            cursor = minimum_y;
+        const double shift = cursor - minimum_y;
+        for (Slic3r::ModelObject* object : row) {
+            Slic3r::ModelInstance* instance = object->instances.front();
+            instance->set_offset(Slic3r::Y, instance->get_offset(Slic3r::Y) + shift);
+            object->invalidate_bounding_box();
+        }
+        cursor += (maximum_y - minimum_y) * (1.0 + wedge_factor) + 5.0;
+    }
 }
 
 void setup_temperature(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
@@ -532,11 +720,6 @@ void limit_speed_to_filament_limit(Slic3r::DynamicPrintConfig& config, const std
 void setup_pressure_advance_tower(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
                                   const Slic3r::Calib_Params& params, std::string& error)
 {
-    if (config.option<Slic3r::ConfigOptionBool>("belt_printer") != nullptr &&
-        config.opt_bool("belt_printer")) {
-        error = "Pressure-advance tower calibration is currently available for flat-bed printers only.";
-        return;
-    }
     Slic3r::ModelObject* object = model.objects.front();
     if (object == nullptr || object->instances.empty()) {
         error = "The pressure-advance tower model has no printable object.";
@@ -1037,11 +1220,7 @@ void setup_vfa(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
 void setup_cornering(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
                      const Slic3r::Calib_Params& params, std::string& error)
 {
-    if (config.option<Slic3r::ConfigOptionBool>("belt_printer") != nullptr &&
-        config.opt_bool("belt_printer")) {
-        error = "Cornering calibration is currently available for flat-bed printers only.";
-        return;
-    }
+    belt_calib_flip_ringing_tower(model, config);
     if (Slic3r::has_junction_deviation(config)) {
         config.set_key_value("machine_max_junction_deviation", new Slic3r::ConfigOptionFloats{params.end});
         set_config_values<double, Slic3r::ConfigOptionFloatsNullable>(
@@ -1099,11 +1278,7 @@ void setup_cornering(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
 void setup_input_shaping(Slic3r::Model& model, Slic3r::DynamicPrintConfig& config,
                          Slic3r::Calib_Params& params, std::string& error)
 {
-    if (config.option<Slic3r::ConfigOptionBool>("belt_printer") != nullptr &&
-        config.opt_bool("belt_printer")) {
-        error = "Input-shaping calibration is currently available for flat-bed printers only.";
-        return;
-    }
+    belt_calib_flip_ringing_tower(model, config);
     if (params.mode == Slic3r::CalibMode::Calib_Input_shaping_freq)
         config.set_key_value("layer_height", new Slic3r::ConfigOptionFloat(0.2));
     configure_ringing_common(model, config);
@@ -1260,8 +1435,11 @@ SliceResult run_calibration(const CalibrationRequest& request,
         default: break;
         }
         const bool creates_pattern = params.mode == Slic3r::CalibMode::Calib_PA_Pattern;
+        const bool belt_printer = config.opt_bool("belt_printer");
+        const bool creates_belt_temperature =
+            belt_printer && params.mode == Slic3r::CalibMode::Calib_Temp_Tower;
         Slic3r::Model model;
-        if (!creates_pattern) {
+        if (!creates_pattern && !creates_belt_temperature) {
             std::error_code file_error;
             if (!std::filesystem::is_regular_file(asset, file_error) || file_error)
                 return failure("The bundled calibration test model is missing.");
@@ -1275,13 +1453,25 @@ SliceResult run_calibration(const CalibrationRequest& request,
                 if (object != nullptr)
                     object->ensure_on_bed();
         } else if (progress) {
-            progress({8, "Preparing the pressure-advance pattern"});
+            progress({8, creates_pattern ? "Preparing the pressure-advance pattern"
+                                         : "Preparing the belt temperature tower"});
         }
 
         std::string setup_error;
         switch (params.mode) {
         case Slic3r::CalibMode::Calib_Temp_Tower:
-            setup_temperature(model, config, params, setup_error);
+            if (creates_belt_temperature) {
+                std::error_code file_error;
+                if (!std::filesystem::is_regular_file(asset, file_error) || file_error)
+                    return failure("The bundled temperature tower model is missing.");
+                double belt_angle = 0.0;
+                Slic3r::Vec3d belt_axis = Slic3r::Vec3d::UnitX();
+                belt_calib_rotation_params(config, belt_angle, belt_axis);
+                build_belt_temperature_sectioned(config, params, model, std::abs(belt_angle),
+                                                 setup_error);
+            } else {
+                setup_temperature(model, config, params, setup_error);
+            }
             break;
         case Slic3r::CalibMode::Calib_Vol_speed_Tower:
             setup_max_volumetric_speed(model, config, params, setup_error);
@@ -1325,7 +1515,9 @@ SliceResult run_calibration(const CalibrationRequest& request,
                 request.profiles.vendor == "BBL" || request.profiles.vendor == "Bambu Lab",
                 setup_error))
             return failure(std::move(setup_error));
-        if (params.mode != Slic3r::CalibMode::Calib_PA_Pattern)
+        if (belt_printer && !creates_belt_temperature)
+            apply_belt_calibration_mode(model, config);
+        if (params.mode != Slic3r::CalibMode::Calib_PA_Pattern && !belt_printer)
             center_model_on_bed(model, config);
         config.set_key_value("gcode_comments", new Slic3r::ConfigOptionBool(true));
 

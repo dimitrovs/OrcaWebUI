@@ -745,6 +745,77 @@ TEST_CASE("Native calibration jobs generate the bundled test G-code", "[WebGUI]"
 }
 #endif
 
+#ifdef ORCA_WEBGUI_HAS_LIBSLIC3R
+TEST_CASE("Belt printers generate native calibration tests", "[WebGUI]")
+{
+    if (!orca::web::SliceJob::slicing_available())
+        return;
+    const auto& belt_catalog = orca::web::load_profile_catalog("Printcepts");
+    REQUIRE(belt_catalog.available());
+    const orca::web::ProfileSelection profiles = orca::web::default_profile_selection(belt_catalog);
+    TemporaryDirectory temporary;
+
+    const auto generate = [&](orca::web::CalibrationKind kind, const char* name,
+                              std::function<void(orca::web::CalibrationRequest&)> configure = {}) {
+        orca::web::CalibrationJob job;
+        std::promise<orca::web::SliceResult> completed;
+        auto future = completed.get_future();
+        orca::web::CalibrationRequest request;
+        REQUIRE(orca::web::calibration_default_params(profiles, kind, request.params));
+        request.params.filament_id = 0;
+        request.params.extruder_id = 0;
+        request.profiles = profiles;
+        request.gcode_path = temporary.path / (std::string(name) + ".gcode");
+        request.display_name = std::string(name) + ".gcode";
+        if (configure)
+            configure(request);
+        REQUIRE(job.start(std::move(request), {}, [&](orca::web::SliceResult result) {
+            completed.set_value(std::move(result));
+        }));
+        REQUIRE(future.wait_for(std::chrono::seconds(60)) == std::future_status::ready);
+        orca::web::SliceResult result = future.get();
+        INFO(result.error);
+        CHECK(result.success);
+        CHECK(result.statistics.gcode_bytes > 1024);
+        return result;
+    };
+    const auto read_text = [](const std::filesystem::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+
+    const orca::web::SliceResult temperature =
+        generate(orca::web::CalibrationKind::temperature_tower, "belt-temperature");
+    const std::string temperature_gcode = read_text(temperature.gcode_path);
+    CHECK(temperature_gcode.find("M104 S190") != std::string::npos);
+    generate(orca::web::CalibrationKind::max_volumetric_speed, "belt-max-flow");
+    generate(orca::web::CalibrationKind::pressure_advance_tower, "belt-pa-tower");
+    generate(orca::web::CalibrationKind::flow_rate, "belt-flow");
+    generate(orca::web::CalibrationKind::retraction_tower, "belt-retraction");
+    generate(orca::web::CalibrationKind::vfa_tower, "belt-vfa",
+             [](orca::web::CalibrationRequest& request) { request.params.vfa_auto_adjust = false; });
+    generate(orca::web::CalibrationKind::cornering, "belt-cornering");
+    generate(orca::web::CalibrationKind::input_shaping_frequency, "belt-input-shaping-frequency");
+    generate(orca::web::CalibrationKind::input_shaping_damping, "belt-input-shaping-damping");
+
+    orca::web::CalibrationJob pa_line_job;
+    std::promise<orca::web::SliceResult> pa_line_completed;
+    auto pa_line_future = pa_line_completed.get_future();
+    orca::web::CalibrationRequest pa_line;
+    REQUIRE(orca::web::calibration_default_params(
+        profiles, orca::web::CalibrationKind::pressure_advance_line, pa_line.params));
+    pa_line.profiles = profiles;
+    pa_line.gcode_path = temporary.path / "belt-pa-line.gcode";
+    REQUIRE(pa_line_job.start(std::move(pa_line), {}, [&](orca::web::SliceResult result) {
+        pa_line_completed.set_value(std::move(result));
+    }));
+    REQUIRE(pa_line_future.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    const orca::web::SliceResult pa_line_result = pa_line_future.get();
+    CHECK_FALSE(pa_line_result.success);
+    CHECK(pa_line_result.error.find("belt") != std::string::npos);
+}
+#endif
+
 TEST_CASE("Calibration results update the intended project overrides", "[WebGUI]")
 {
     orca::web::ProfileSelection selection;

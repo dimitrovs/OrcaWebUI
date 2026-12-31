@@ -86,6 +86,10 @@ After a test is generated, the result panel accepts the measured value and
 applies the corresponding temperature, flow, volumetric limit, pressure
 advance, retraction, outer-wall speed, cornering or input-shaping result as an
 undoable project override persisted with the browser profile state.
+Belt-printer selections use the native sectioned temperature layout or
+counter-rotated upright test geometry with support wedges and belt row spacing;
+PA line and PA pattern remain gated to flat-bed printers, matching OrcaSlicer's
+current native validation.
 
 When configured as part of the full OrcaSlicer build, the web target links
 `libslic3r` and slices uploaded models in a background job. The Preview panel

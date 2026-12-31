@@ -34,7 +34,8 @@ endorsement.
 - Native temperature, volumetric-speed, pressure-advance line/tower/pattern,
   flow-ratio (coarse, fine and YOLO), retraction, VFA, cornering and input-shaping
   calibration generation, including VFA auto-adjust and multi-axis shaper
-  controls, measured-result application, direct preview and printer handoff.
+  controls, belt-printer geometry, measured-result application, direct preview
+  and printer handoff.
 - Server-side print-host integrations for FlashForge, including IFS material
   mapping and local API print options, plus other upstream print hosts.
 - A multi-stage Docker image with HTTP and HTTPS endpoints, persistent
