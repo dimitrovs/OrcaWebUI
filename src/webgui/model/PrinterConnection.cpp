@@ -16,6 +16,7 @@ const char* printer_host_name(PrinterHostType host)
     case PrinterHostType::astrobox: return "AstroBox";
     case PrinterHostType::esp3d: return "ESP3D";
     case PrinterHostType::flashair: return "FlashAir";
+    case PrinterHostType::flashforge: return "Flashforge";
     }
     return "Printer";
 }
@@ -31,6 +32,7 @@ const char* printer_host_cookie_value(PrinterHostType host)
     case PrinterHostType::astrobox: return "astrobox";
     case PrinterHostType::esp3d: return "esp3d";
     case PrinterHostType::flashair: return "flashair";
+    case PrinterHostType::flashforge: return "flashforge";
     }
     return "moonraker";
 }
@@ -40,7 +42,8 @@ bool parse_printer_host_cookie(const std::string& value, PrinterHostType& host)
     for (PrinterHostType candidate : {PrinterHostType::moonraker, PrinterHostType::octoprint,
                                       PrinterHostType::prusalink, PrinterHostType::prusaconnect,
                                       PrinterHostType::duet, PrinterHostType::astrobox,
-                                      PrinterHostType::esp3d, PrinterHostType::flashair}) {
+                                      PrinterHostType::esp3d, PrinterHostType::flashair,
+                                      PrinterHostType::flashforge}) {
         if (value == printer_host_cookie_value(candidate)) {
             host = candidate;
             return true;
@@ -83,6 +86,10 @@ NormalizedEndpoint normalize_printer_endpoint(const std::string& input, PrinterH
     }
     if (host_type == PrinterHostType::esp3d && https) {
         result.error = "ESP3D addresses must use http:// because its print host client does not support HTTPS.";
+        return result;
+    }
+    if (host_type == PrinterHostType::flashforge && https) {
+        result.error = "Flashforge addresses must use http:// because its local API client uses HTTP on port 8898.";
         return result;
     }
 

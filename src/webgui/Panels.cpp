@@ -8947,6 +8947,7 @@ int printer_host_combo_index(PrinterHostType host)
     case PrinterHostType::astrobox: return 5;
     case PrinterHostType::esp3d: return 6;
     case PrinterHostType::flashair: return 7;
+    case PrinterHostType::flashforge: return 8;
     }
     return 0;
 }
@@ -8961,6 +8962,7 @@ PrinterHostType printer_host_from_combo_index(int index)
     case 5: return PrinterHostType::astrobox;
     case 6: return PrinterHostType::esp3d;
     case 7: return PrinterHostType::flashair;
+    case 8: return PrinterHostType::flashforge;
     default: return PrinterHostType::moonraker;
     }
 }
@@ -9010,6 +9012,7 @@ DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& setting
     m_host_combo->addItem("AstroBox");
     m_host_combo->addItem("ESP3D");
     m_host_combo->addItem("FlashAir");
+    m_host_combo->addItem("Flashforge");
     m_host_combo->setCurrentIndex(printer_host_combo_index(saved.host));
     m_host_combo->changed().connect([this]() {
         PrinterConnection connection = m_settings.snapshot();
@@ -9038,12 +9041,18 @@ DevicePanel::DevicePanel(SessionStore& store, PrinterConnectionSettings& setting
     m_endpoint->addStyleClass("override-input device-endpoint");
     m_endpoint->setPlaceholderText("http://printer.local:7125");
 
-    add_text(*form, "API key / password (optional)", "override-label");
+    m_serial_label = add_text(*form, "Serial number (local API)", "override-label");
+    m_serial_number = form->addNew<Wt::WLineEdit>();
+    m_serial_number->addStyleClass("override-input device-serial-number");
+    m_serial_number->setPlaceholderText("Required with an access code for the local API");
+
+    add_text(*form, "API key / access code / password (optional)", "override-label");
     m_api_key = form->addNew<Wt::WPasswordEdit>();
     m_api_key->addStyleClass("override-input device-api-key");
     m_api_key->setPlaceholderText("Stored only in this browser session");
 
     m_endpoint->setText(saved.endpoint);
+    m_serial_number->setText(saved.serial_number);
     m_api_key->setText(saved.api_key);
     m_ready = saved.ready;
 
@@ -9304,6 +9313,7 @@ void DevicePanel::update_host_controls()
         case PrinterHostType::astrobox: m_form_title->setText("AstroBox connection"); break;
         case PrinterHostType::esp3d: m_form_title->setText("ESP3D connection"); break;
         case PrinterHostType::flashair: m_form_title->setText("FlashAir connection"); break;
+        case PrinterHostType::flashforge: m_form_title->setText("Flashforge connection"); break;
         }
     }
     if (m_form_description) {
@@ -9332,6 +9342,10 @@ void DevicePanel::update_host_controls()
         case PrinterHostType::flashair:
             m_form_description->setText("Upload G-code files through OrcaSlicer's FlashAir print host client.");
             break;
+        case PrinterHostType::flashforge:
+            m_form_description->setText(
+                "Use Flashforge's local HTTP API with a serial number and access code, or its serial TCP protocol.");
+            break;
         }
     }
     if (m_endpoint) {
@@ -9344,8 +9358,14 @@ void DevicePanel::update_host_controls()
         case PrinterHostType::astrobox: m_endpoint->setPlaceholderText("http://astrobox.local"); break;
         case PrinterHostType::esp3d: m_endpoint->setPlaceholderText("http://esp3d.local"); break;
         case PrinterHostType::flashair: m_endpoint->setPlaceholderText("http://flashair.local"); break;
+        case PrinterHostType::flashforge: m_endpoint->setPlaceholderText("http://flashforge.local"); break;
         }
     }
+    const bool flashforge = host_type == PrinterHostType::flashforge;
+    if (m_serial_label)
+        m_serial_label->setHidden(!flashforge);
+    if (m_serial_number)
+        m_serial_number->setHidden(!flashforge);
     if (!m_ready && m_status_detail)
         m_status_detail->setText(std::string("Enter a ") + printer_host_name(host_type) + " address to test the connection.");
 
@@ -9383,6 +9403,7 @@ void DevicePanel::test_connection()
     PrinterConnection connection = m_settings.snapshot();
     connection.endpoint = normalized.endpoint;
     connection.api_key = m_api_key->text().toUTF8();
+    connection.serial_number = m_serial_number->text().toUTF8();
     connection.host = current.host;
     connection.ready = false;
     m_settings.set(connection);
@@ -9398,7 +9419,7 @@ void DevicePanel::test_connection()
     auto* updates = &m_updates;
     m_updates.acquire();
     const bool started = m_printer_job.start_test(
-        {connection.host, connection.endpoint, connection.api_key},
+        {connection.host, connection.endpoint, connection.api_key, connection.serial_number},
         [this, alive, session_id, updates](PrinterHostResult result) {
             post_to_session(session_id, alive,
                             [this, result = std::move(result)]() mutable {
@@ -9538,7 +9559,8 @@ void DevicePanel::upload_gcode()
     auto last_bucket = std::make_shared<std::atomic<int>>(-1);
     m_updates.acquire();
     const bool started = m_printer_job.start_upload(
-        {connection.host, connection.endpoint, connection.api_key}, staged, output.filename,
+        {connection.host, connection.endpoint, connection.api_key, connection.serial_number}, staged,
+        output.filename,
         [this, alive, session_id, last_bucket, host_name](
             std::size_t sent, std::size_t total) {
             if (total == 0 || total == static_cast<std::size_t>(-1))

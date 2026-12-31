@@ -532,6 +532,12 @@ stores the G-code on its SD card without claiming that a print started. Their
 selected host values survive browser reloads in the same HttpOnly cookie; live
 monitoring and direct pause/resume/cancel controls remain limited to the host
 types whose monitoring APIs have been ported to Wt.
+Flashforge connections use the upstream `Flashforge` client. Supplying both a
+serial number and access code selects its local HTTP API on printer port 8898
+for connection tests and start-after-upload requests. Without that pair, the
+client falls back to Flashforge's serial TCP protocol on port 8899. The serial
+number and access code remain in the Wt session and are never sent from browser
+JavaScript or written to project files.
 The print queue can be refreshed, started, and edited by removing a selected
 job through Moonraker's queue endpoints. Recent job history can be refreshed
 through Moonraker's history API. Discovered webcam snapshots are fetched by the

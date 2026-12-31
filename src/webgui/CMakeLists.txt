@@ -173,8 +173,10 @@ if (TARGET libslic3r)
         ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/Duet.cpp
         ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/ESP3D.cpp
         ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/FlashAir.cpp
+        ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/Flashforge.cpp
         ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/Moonraker.cpp
         ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/OctoPrint.cpp
+        ${CMAKE_SOURCE_DIR}/src/slic3r/Utils/TCPConsole.cpp
     )
     target_include_directories(orcaslicer_webgui_printers BEFORE PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/printer/compat

@@ -16,6 +16,7 @@ enum class PrinterHostType
     astrobox,
     esp3d,
     flashair,
+    flashforge,
 };
 
 struct PrinterConnection
@@ -23,6 +24,7 @@ struct PrinterConnection
     PrinterHostType host{PrinterHostType::moonraker};
     std::string endpoint;
     std::string api_key;
+    std::string serial_number;
     bool        ready{false};
     bool        status_auto_refresh{true};
     int         status_refresh_seconds{3};

@@ -17,6 +17,7 @@ struct PrinterHostRequest
     PrinterHostType host{PrinterHostType::moonraker};
     std::string     endpoint;
     std::string     api_key;
+    std::string     serial_number;
 };
 
 struct PrinterHostResult

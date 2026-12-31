@@ -700,6 +700,8 @@ private:
     PrinterHostJob            m_printer_job;
     Wt::Signals::connection   m_client_connection;
     Wt::WLineEdit*            m_endpoint{nullptr};
+    Wt::WText*                m_serial_label{nullptr};
+    Wt::WLineEdit*            m_serial_number{nullptr};
     Wt::WPasswordEdit*        m_api_key{nullptr};
     Wt::WComboBox*            m_host_combo{nullptr};
     Wt::WText*                m_form_title{nullptr};

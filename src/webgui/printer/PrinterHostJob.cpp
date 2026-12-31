@@ -17,6 +17,26 @@ namespace {
 
 std::string upstream_endpoint(const PrinterHostRequest& request)
 {
+    if (request.host == PrinterHostType::flashforge &&
+        (request.serial_number.empty() || request.api_key.empty())) {
+        std::string endpoint = request.endpoint;
+        const auto scheme = endpoint.find("://");
+        if (scheme != std::string::npos)
+            endpoint.erase(0, scheme + 3);
+        const auto path = endpoint.find('/');
+        if (path != std::string::npos)
+            endpoint.erase(path);
+        if (endpoint.size() > 2 && endpoint.front() == '[') {
+            const auto bracket = endpoint.find(']');
+            if (bracket != std::string::npos)
+                endpoint.erase(bracket + 1);
+        } else {
+            const auto port = endpoint.rfind(':');
+            if (port != std::string::npos && endpoint.find(':') == port)
+                endpoint.erase(port);
+        }
+        return endpoint;
+    }
     // ESP3D's client always prepends http:// to print_host. The Wt connection
     // model stores canonical HTTP(S) URLs, so pass it only the authority here.
     if (request.host == PrinterHostType::esp3d) {
@@ -41,10 +61,12 @@ std::unique_ptr<Slic3r::PrintHost> make_print_host(const PrinterHostRequest& req
     case PrinterHostType::astrobox: host_type = Slic3r::htAstroBox; break;
     case PrinterHostType::esp3d: host_type = Slic3r::htESP3D; break;
     case PrinterHostType::flashair: host_type = Slic3r::htFlashAir; break;
+    case PrinterHostType::flashforge: host_type = Slic3r::htFlashforge; break;
     }
     config.set_key_value("host_type", new Slic3r::ConfigOptionEnum<Slic3r::PrintHostType>(host_type));
     config.set_key_value("print_host", new Slic3r::ConfigOptionString(upstream_endpoint(request)));
     config.set_key_value("printhost_apikey", new Slic3r::ConfigOptionString(request.api_key));
+    config.set_key_value("flashforge_serial_number", new Slic3r::ConfigOptionString(request.serial_number));
     config.set_key_value("printhost_cafile", new Slic3r::ConfigOptionString());
     config.set_key_value("printhost_authorization_type",
                          new Slic3r::ConfigOptionEnum<Slic3r::AuthorizationType>(Slic3r::atKeyPassword));

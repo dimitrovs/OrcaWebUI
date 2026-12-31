@@ -2001,6 +2001,7 @@ TEST_CASE("Moonraker endpoints are restricted to normalized HTTP addresses", "[W
     CHECK(std::string(orca::web::printer_host_name(orca::web::PrinterHostType::astrobox)) == "AstroBox");
     CHECK(std::string(orca::web::printer_host_name(orca::web::PrinterHostType::esp3d)) == "ESP3D");
     CHECK(std::string(orca::web::printer_host_name(orca::web::PrinterHostType::flashair)) == "FlashAir");
+    CHECK(std::string(orca::web::printer_host_name(orca::web::PrinterHostType::flashforge)) == "Flashforge");
     const auto prusa = orca::web::normalize_printer_endpoint("https://prusa.example/api/",
                                                              orca::web::PrinterHostType::prusaconnect);
     REQUIRE(prusa.valid);
@@ -2012,10 +2013,18 @@ TEST_CASE("Moonraker endpoints are restricted to normalized HTTP addresses", "[W
     CHECK_FALSE(orca::web::normalize_printer_endpoint("https://esp3d.local",
                                                       orca::web::PrinterHostType::esp3d)
                     .valid);
+    const auto flashforge = orca::web::normalize_printer_endpoint(
+        "http://flashforge.local/", orca::web::PrinterHostType::flashforge);
+    REQUIRE(flashforge.valid);
+    CHECK(flashforge.endpoint == "http://flashforge.local");
+    CHECK_FALSE(orca::web::normalize_printer_endpoint(
+                    "https://flashforge.local", orca::web::PrinterHostType::flashforge)
+                    .valid);
     CHECK_FALSE(orca::web::printer_host_starts_print(orca::web::PrinterHostType::flashair));
     CHECK(orca::web::printer_host_starts_print(orca::web::PrinterHostType::duet));
     CHECK(orca::web::printer_host_starts_print(orca::web::PrinterHostType::astrobox));
     CHECK(orca::web::printer_host_starts_print(orca::web::PrinterHostType::esp3d));
+    CHECK(orca::web::printer_host_starts_print(orca::web::PrinterHostType::flashforge));
     for (orca::web::PrinterHostType host : {orca::web::PrinterHostType::moonraker,
                                             orca::web::PrinterHostType::octoprint,
                                             orca::web::PrinterHostType::prusalink,
@@ -2023,7 +2032,8 @@ TEST_CASE("Moonraker endpoints are restricted to normalized HTTP addresses", "[W
                                             orca::web::PrinterHostType::duet,
                                             orca::web::PrinterHostType::astrobox,
                                             orca::web::PrinterHostType::esp3d,
-                                            orca::web::PrinterHostType::flashair}) {
+                                            orca::web::PrinterHostType::flashair,
+                                            orca::web::PrinterHostType::flashforge}) {
         orca::web::PrinterHostType restored = orca::web::PrinterHostType::moonraker;
         CHECK(orca::web::parse_printer_host_cookie(orca::web::printer_host_cookie_value(host), restored));
         CHECK(restored == host);

@@ -105,10 +105,10 @@ class LoopbackHostServer
 public:
     using Responder = std::function<std::string(const HttpRequest&)>;
 
-    LoopbackHostServer(std::size_t expected_requests, Responder responder)
+    LoopbackHostServer(std::size_t expected_requests, Responder responder, unsigned short requested_port = 0)
         : m_responder(std::move(responder))
         , m_acceptor(m_io, boost::asio::ip::tcp::endpoint(
-                               boost::asio::ip::address_v4::loopback(), 0))
+                               boost::asio::ip::address_v4::loopback(), requested_port))
     {
         m_port = m_acceptor.local_endpoint().port();
         m_worker = std::thread([this, expected_requests]() {
@@ -164,6 +164,55 @@ private:
     std::thread                m_worker;
     std::mutex                 m_mutex;
     std::vector<HttpRequest>   m_requests;
+};
+
+class LoopbackTcpLineServer
+{
+public:
+    explicit LoopbackTcpLineServer(unsigned short requested_port)
+        : m_acceptor(m_io, boost::asio::ip::tcp::endpoint(boost::asio::ip::address_v4::loopback(), requested_port))
+    {
+        m_worker = std::thread([this]() {
+            boost::asio::ip::tcp::socket socket(m_io);
+            boost::system::error_code error;
+            m_acceptor.accept(socket, error);
+            if (error)
+                return;
+            boost::asio::streambuf buffer;
+            boost::asio::read_until(socket, buffer, "\n", error);
+            if (error)
+                return;
+            std::istream input(&buffer);
+            std::getline(input, m_line);
+            m_line = trim_cr(std::move(m_line));
+            const std::string response = "ok\r\n";
+            boost::asio::write(socket, boost::asio::buffer(response), error);
+            socket.shutdown(boost::asio::ip::tcp::socket::shutdown_both, error);
+        });
+    }
+
+    ~LoopbackTcpLineServer()
+    {
+        if (m_worker.joinable()) {
+            boost::system::error_code error;
+            m_acceptor.close(error);
+            m_io.stop();
+            m_worker.join();
+        }
+    }
+
+    std::string wait()
+    {
+        if (m_worker.joinable())
+            m_worker.join();
+        return m_line;
+    }
+
+private:
+    boost::asio::io_context          m_io;
+    boost::asio::ip::tcp::acceptor   m_acceptor;
+    std::thread                      m_worker;
+    std::string                      m_line;
 };
 
 std::string moonraker_response(const HttpRequest& request)
@@ -245,6 +294,15 @@ std::string flashair_response(const HttpRequest& request)
     if (request.method == "POST" && request.target == "/upload.cgi")
         return "SUCCESS";
     throw std::runtime_error("Unexpected FlashAir request: " + request.method + " " + request.target);
+}
+
+std::string flashforge_response(const HttpRequest& request)
+{
+    if (request.method == "POST" && request.target == "/detail")
+        return R"({"code":0,"detail":{"serialNumber":"FF-SERIAL","checkCode":true}})";
+    if (request.method == "POST" && request.target == "/uploadGcode")
+        return R"({"code":0,"message":"ok"})";
+    throw std::runtime_error("Unexpected Flashforge request: " + request.method + " " + request.target);
 }
 
 std::filesystem::path make_gcode_file()
@@ -528,6 +586,53 @@ TEST_CASE("FlashAir test and upload use Orca's print host client", "[WebGuiPrint
     CHECK(requests[4].body.find("G28") != std::string::npos);
     std::error_code error;
     std::filesystem::remove(gcode, error);
+}
+
+TEST_CASE("Flashforge local API uses upstream test and upload", "[WebGuiPrinter]")
+{
+    LoopbackHostServer server(2, flashforge_response, 8898);
+    const std::filesystem::path gcode = make_gcode_file();
+    const orca::web::PrinterHostRequest request{
+        orca::web::PrinterHostType::flashforge, "http://127.0.0.1", "ff-check-code", "ff-serial"};
+
+    const orca::web::PrinterHostResult test = orca::web::test_printer_host(request);
+    CHECK(test.ok);
+    CHECK(test.message.find("local API") != std::string::npos);
+
+    const orca::web::PrinterHostResult upload =
+        orca::web::upload_printer_file(request, gcode, "demo.gcode");
+    CHECK(upload.ok);
+    CHECK(upload.message.find("print was started") != std::string::npos);
+
+    const auto requests = server.wait();
+    REQUIRE(requests.size() == 2);
+    CHECK(requests[0].method == "POST");
+    CHECK(requests[0].target == "/detail");
+    check_header(requests[0], "Content-Type: application/json");
+    CHECK(requests[0].body.find("\"serialNumber\":\"ff-serial\"") != std::string::npos);
+    CHECK(requests[0].body.find("\"checkCode\":\"ff-check-code\"") != std::string::npos);
+    CHECK(requests[1].method == "POST");
+    CHECK(requests[1].target == "/uploadGcode");
+    check_header(requests[1], "serialNumber: ff-serial");
+    check_header(requests[1], "checkCode: ff-check-code");
+    check_header(requests[1], "printNow: true");
+    check_header(requests[1], "fileSize: " + std::to_string(std::filesystem::file_size(gcode)));
+    CHECK(requests[1].body.find("filename=\"demo.gcode\"") != std::string::npos);
+    CHECK(requests[1].body.find("G28") != std::string::npos);
+    std::error_code error;
+    std::filesystem::remove(gcode, error);
+}
+
+TEST_CASE("Flashforge serial fallback uses the bare host on port 8899", "[WebGuiPrinter]")
+{
+    LoopbackTcpLineServer server(8899);
+    const orca::web::PrinterHostRequest request{
+        orca::web::PrinterHostType::flashforge, "http://127.0.0.1:9999/ignored", {}};
+
+    const orca::web::PrinterHostResult test = orca::web::test_printer_host(request);
+    CHECK(test.ok);
+    CHECK(test.message.find("Serial connection") != std::string::npos);
+    CHECK(server.wait().find("~M601 S1") != std::string::npos);
 }
 
 TEST_CASE("Printer host worker completes back on its callback", "[WebGuiPrinter]")

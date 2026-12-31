@@ -6,6 +6,7 @@
 #include "slic3r/Utils/Duet.hpp"
 #include "slic3r/Utils/ESP3D.hpp"
 #include "slic3r/Utils/FlashAir.hpp"
+#include "slic3r/Utils/Flashforge.hpp"
 #include "slic3r/Utils/Moonraker.hpp"
 #include "slic3r/Utils/OctoPrint.hpp"
 
@@ -63,6 +64,7 @@ PrintHost* PrintHost::get_print_host(DynamicPrintConfig* config)
     case htAstroBox: return new AstroBox(config);
     case htESP3D: return new ESP3D(config);
     case htFlashAir: return new FlashAir(config);
+    case htFlashforge: return new Flashforge(config);
     default: return nullptr;
     }
 }
