@@ -31,18 +31,36 @@ COPY scripts/linux.d /src/scripts/linux.d
 RUN chmod 0755 /src/build_linux.sh \
     && /src/build_linux.sh -ur
 
+# build_linux.sh stamps version.inc before it configures dependencies, and that
+# file is not part of the deps tree copied below.
+COPY version.inc /src/version.inc
 COPY cmake/modules /src/cmake/modules
 COPY deps /src/deps
 
 # Build the pinned OrcaSlicer dependency set (Boost, TBB, CGAL, OCCT, and the
 # static archives needed by libslic3r). The desktop GUI itself is not built.
+# Network fetches inside the dependency build can be reset by the remote end;
+# retrying in place keeps the dependencies already built in this layer.
 RUN --mount=type=cache,target=/src/deps/DL_CACHE \
-    ./build_linux.sh -dr -j "${BUILD_JOBS}" -- -DSLIC3R_CAD=OFF
+    attempt=1; \
+    until ./build_linux.sh -dr -j "${BUILD_JOBS}" -- -DSLIC3R_CAD=OFF; do \
+        if [ "${attempt}" -ge 5 ]; then exit 1; fi; \
+        attempt=$((attempt + 1)); \
+        echo "Dependency build failed, retrying (${attempt}/5)"; \
+        sleep 10; \
+    done
 
 # Build the same Wt release used by the web GUI as static libraries. Disabling
 # unused connectors, databases, OpenGL, and PDF backends keeps the runtime
 # binary self-contained.
-RUN git clone --depth 1 --branch "${WT_VERSION}" https://github.com/emweb/wt.git /tmp/wt \
+RUN attempt=1; \
+    until git clone --depth 1 --branch "${WT_VERSION}" https://github.com/emweb/wt.git /tmp/wt; do \
+        if [ "${attempt}" -ge 5 ]; then exit 1; fi; \
+        attempt=$((attempt + 1)); \
+        rm -rf /tmp/wt; \
+        echo "Wt clone failed, retrying (${attempt}/5)"; \
+        sleep 10; \
+    done \
     && cmake -S /tmp/wt -B /tmp/wt-build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/opt/wt \

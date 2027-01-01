@@ -4,7 +4,7 @@ set -Eeuo pipefail
 puid="${PUID:-1000}"
 pgid="${PGID:-1000}"
 
-if [[ $(id -u) -eq 0 && "${ORCA_WEB_DROPPED:-0}" != "1" ]]; then
+if [[ $(id -u) -eq 0 ]]; then
     if ! [[ "${puid}" =~ ^[0-9]+$ && "${pgid}" =~ ^[0-9]+$ ]]; then
         echo "PUID and PGID must be numeric." >&2
         exit 1
@@ -32,9 +32,6 @@ if [[ $(id -u) -eq 0 && "${ORCA_WEB_DROPPED:-0}" != "1" ]]; then
         /config/nginx/uwsgi_temp \
         /config/nginx/scgi_temp
     chown -R "${puid}:${pgid}" /config
-
-    export ORCA_WEB_DROPPED=1
-    exec setpriv --reuid="${puid}" --regid="${pgid}" --init-groups "$0" "$@"
 fi
 
 umask "${UMASK:-022}"
@@ -48,8 +45,15 @@ mkdir -p \
     /config/nginx/uwsgi_temp \
     /config/nginx/scgi_temp
 
-if [[ $# -gt 0 && "$1" != --* ]]; then
+as_puid() {
+    if [[ $(id -u) -eq 0 && ( "${puid}" != "0" || "${pgid}" != "0" ) ]]; then
+        exec setpriv --reuid="${puid}" --regid="${pgid}" --init-groups "$@"
+    fi
     exec "$@"
+}
+
+if [[ $# -gt 0 && "$1" != --* ]]; then
+    as_puid "$@"
 fi
 
 if [[ ! -s /config/ssl/cert.pem || ! -s /config/ssl/key.pem ]]; then
@@ -77,6 +81,9 @@ else
     printf '# HTTP basic authentication disabled\n' > /config/nginx/auth.conf
 fi
 
+# Nginx keeps the container's root identity while only the web process drops
+# to PUID/PGID. After a uid change, Nginx cannot reopen the root-owned stdout
+# and stderr pipes behind /dev/stdout and /dev/stderr.
 nginx_args=(-c /etc/nginx/orca-web.conf)
 if [[ $(id -u) -eq 0 ]]; then
     # Keep workers on the explicitly requested root identity. Without this,
@@ -89,7 +96,7 @@ fi
 /usr/sbin/nginx "${nginx_args[@]}" &
 nginx_pid=$!
 
-/opt/orca-web/bin/OrcaSlicerWeb \
+as_puid /opt/orca-web/bin/OrcaSlicerWeb \
     --http-address=127.0.0.1 \
     --http-port=8080 \
     --threads="${ORCA_WEB_THREADS:-2}" \
