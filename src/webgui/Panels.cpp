@@ -869,14 +869,25 @@ void post_to_session(const std::string& session_id,
 
 } // namespace
 
-SetupWizard::SetupWizard(ProjectSettings& settings, std::function<void(const ProfileSelection&)> apply,
+SetupWizard::SetupWizard(ProjectSettings& settings,
+                         PrinterConnectionSettings& printer_connection,
+                         SessionUpdates& session_updates,
+                         std::function<void(const ProfileSelection&)> apply,
+                         std::function<void(const PrinterConnection&)> save_connection,
                          std::function<void(bool)> complete, NoticeCallback notify)
     : m_settings(settings),
+      m_printer_connection(printer_connection),
+      m_updates(session_updates),
+      m_connection(printer_connection.snapshot()),
       m_apply(std::move(apply)),
+      m_save_connection(std::move(save_connection)),
       m_complete(std::move(complete)),
-      m_notify(std::move(notify))
+      m_notify(std::move(notify)),
+      m_alive(std::make_shared<std::atomic_bool>(true))
 {
     addStyleClass("setup-wizard");
+    if (m_connection.endpoint.empty())
+        m_connection.host = PrinterHostType::flashforge;
     const std::vector<std::string> vendors = profile_vendors();
     const ProfileSelection current = m_settings.snapshot();
     if (!vendors.empty()) {
@@ -899,6 +910,253 @@ SetupWizard::SetupWizard(ProjectSettings& settings, std::function<void(const Pro
     render();
 }
 
+SetupWizard::~SetupWizard()
+{
+    if (m_alive)
+        m_alive->store(false, std::memory_order_release);
+}
+
+void SetupWizard::start_discover_flashforge()
+{
+    if (m_busy)
+        return;
+    auto* app = Wt::WApplication::instance();
+    if (!app)
+        return;
+    m_busy = true;
+    m_detect_ok = false;
+    m_detect_message = "Scanning local network for FlashForge printers...";
+    render();
+
+    const std::string session_id = app->sessionId();
+    const auto alive = m_alive;
+    auto* updates = &m_updates;
+    m_updates.acquire();
+    std::thread([this, alive, session_id, updates]() {
+        FlashforgeDiscoveryResult result = discover_flashforge_hosts(3000);
+        if (auto* server = Wt::WServer::instance()) {
+            server->post(session_id, [this, alive, updates, result = std::move(result)]() mutable {
+                if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance())
+                    return;
+                m_busy = false;
+                m_discovered = std::move(result.printers);
+                if (!result.ok || m_discovered.empty()) {
+                    m_detect_ok = false;
+                    m_detect_message = result.message.empty()
+                                           ? "No FlashForge printers found on the LAN. Enter the IP address manually."
+                                           : result.message;
+                } else {
+                    m_detect_ok = true;
+                    const auto& first = m_discovered.front();
+                    m_connection.host = PrinterHostType::flashforge;
+                    m_connection.endpoint = first.endpoint;
+                    if (!first.serial_number.empty())
+                        m_connection.serial_number = first.serial_number;
+                    m_detected_printer_name = first.name;
+                    m_detect_message = "Found " + std::to_string(m_discovered.size()) + " printer(s). Selected " +
+                                       first.name + " (" + first.endpoint + "). Enter access code if needed, then click Connect & detect.";
+                }
+                render();
+                Wt::WApplication::instance()->triggerUpdate();
+                updates->release();
+            });
+        }
+    }).detach();
+}
+
+void SetupWizard::apply_detected_printer(const std::string& printer_name,
+                                         const std::vector<FlashforgeSlotInfo>& slots)
+{
+    auto upper_copy = [](std::string text) {
+        for (char& ch : text)
+            ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        return text;
+    };
+
+    if (m_connection.host == PrinterHostType::flashforge) {
+        const ProfileCatalog& ff = load_profile_catalog("Flashforge");
+        if (ff.available()) {
+            ProfileSelection sel = default_profile_selection(ff);
+            const std::string hint = upper_copy(printer_name.empty() ? m_detected_printer_name : printer_name);
+            const PrinterProfiles* matched = nullptr;
+            if (!hint.empty()) {
+                for (const PrinterProfiles& candidate : ff.printers) {
+                    const std::string model_up = upper_copy(candidate.model);
+                    const std::string name_up = upper_copy(candidate.name);
+                    if ((!model_up.empty() && hint.find(model_up) != std::string::npos) ||
+                        name_up.find(hint) != std::string::npos) {
+                        matched = &candidate;
+                        if (candidate.name.find("0.4 nozzle") != std::string::npos)
+                            break;
+                    }
+                }
+            }
+            if (!matched && !ff.printers.empty())
+                matched = &ff.printers.front();
+            if (matched) {
+                sel.printer = matched->name;
+                if (!matched->processes.empty()) {
+                    const ProcessProfiles* proc = &matched->processes.front();
+                    for (const ProcessProfiles& candidate : matched->processes) {
+                        if (candidate.name.find("0.20mm Standard") != std::string::npos) {
+                            proc = &candidate;
+                            break;
+                        }
+                    }
+                    sel.process = proc->name;
+                    if (!proc->filaments.empty())
+                        sel.filament = proc->filaments.front();
+
+                    std::vector<FlashforgeSlotInfo> loaded;
+                    for (const auto& sl : slots) {
+                        if (sl.has_filament)
+                            loaded.push_back(sl);
+                    }
+                    std::sort(loaded.begin(), loaded.end(),
+                              [](const FlashforgeSlotInfo& a, const FlashforgeSlotInfo& b) {
+                                  return a.slot_id < b.slot_id;
+                              });
+                    if (!loaded.empty() && !proc->filaments.empty()) {
+                        if (loaded.size() > max_filament_slots)
+                            loaded.resize(max_filament_slots);
+                        auto match_filament = [&](const std::string& material) -> std::string {
+                            const std::string mat = upper_copy(material);
+                            if (!mat.empty()) {
+                                const std::string generic_pref = "GENERIC " + mat + " @";
+                                for (const std::string& name : proc->filaments)
+                                    if (upper_copy(name).rfind(generic_pref, 0) == 0)
+                                        return name;
+                                for (const std::string& name : proc->filaments)
+                                    if (upper_copy(name).find("GENERIC " + mat) != std::string::npos)
+                                        return name;
+                                for (const std::string& name : proc->filaments)
+                                    if (upper_copy(name).find(mat) != std::string::npos)
+                                        return name;
+                            }
+                            return proc->filaments.front();
+                        };
+                        const std::uint32_t extruders = std::max<std::uint32_t>(matched->extruder_count, 1);
+                        sel.additional_filaments.clear();
+                        sel.filament_map.clear();
+                        sel.filament_overrides.clear();
+                        sel.filament_overrides.resize(loaded.size());
+                        for (std::size_t i = 0; i < loaded.size(); ++i) {
+                            const std::string f = match_filament(loaded[i].material_name);
+                            if (i == 0)
+                                sel.filament = f;
+                            else
+                                sel.additional_filaments.push_back(f);
+                            sel.filament_map.push_back(
+                                std::min<std::uint32_t>(static_cast<std::uint32_t>(i + 1), extruders));
+                            std::string color = loaded[i].material_color;
+                            if (!color.empty() && color.front() != '#')
+                                color.insert(color.begin(), '#');
+                            const bool valid_color = color.size() == 7 && color.front() == '#' &&
+                                                     std::all_of(color.begin() + 1, color.end(),
+                                                                 [](unsigned char c) { return std::isxdigit(c) != 0; });
+                            if (valid_color)
+                                sel.filament_overrides[i]["filament_colour"] = upper_copy(color);
+                        }
+                    }
+                }
+            }
+            m_selection = std::move(sel);
+        }
+    }
+}
+
+void SetupWizard::start_connect_and_detect(PrinterHostType host, std::string endpoint,
+                                           std::string serial, std::string api_key)
+{
+    if (m_busy)
+        return;
+    const NormalizedEndpoint norm = normalize_printer_endpoint(endpoint, host);
+    if (!norm.valid) {
+        m_detect_ok = false;
+        m_detect_message = norm.error.empty() ? "Enter a valid printer IP address or URL." : norm.error;
+        render();
+        return;
+    }
+
+    m_connection.host = host;
+    m_connection.endpoint = norm.endpoint;
+    m_connection.serial_number = std::move(serial);
+    m_connection.api_key = std::move(api_key);
+
+    auto* app = Wt::WApplication::instance();
+    if (!app)
+        return;
+    m_busy = true;
+    m_detect_ok = false;
+    m_detect_message = "Connecting to printer and detecting nozzles & filaments...";
+    render();
+
+    const std::string session_id = app->sessionId();
+    const auto alive = m_alive;
+    auto* updates = &m_updates;
+    const PrinterConnection conn = m_connection;
+    const ProfileSelection base_profiles = m_selection;
+    m_updates.acquire();
+
+    std::thread([this, alive, session_id, updates, conn, base_profiles]() {
+        const PrinterHostRequest req{conn.host, conn.endpoint, conn.api_key, conn.serial_number};
+        const PrinterHostResult test_res = test_printer_host(req);
+        std::string detected_name;
+        std::vector<FlashforgeSlotInfo> slots;
+        if (test_res.ok && conn.host == PrinterHostType::flashforge &&
+            !conn.serial_number.empty() && !conn.api_key.empty()) {
+            const FlashforgeOperationResult st = fetch_flashforge_status(req);
+            if (st.ok && st.status && !st.status->printer_name.empty())
+                detected_name = st.status->printer_name;
+            const FlashforgePrepareResult prep = prepare_flashforge_host(req, base_profiles);
+            if (prep.ok)
+                slots = prep.slots;
+        }
+        if (auto* server = Wt::WServer::instance()) {
+            server->post(session_id, [this, alive, updates, test_res, detected_name = std::move(detected_name),
+                                      slots = std::move(slots)]() mutable {
+                if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance())
+                    return;
+                m_busy = false;
+                if (!test_res.ok) {
+                    m_connected = false;
+                    m_detect_ok = false;
+                    m_detect_message = test_res.message.empty()
+                                           ? "Could not reach the printer. Check IP, serial, and access code."
+                                           : test_res.message;
+                    render();
+                    Wt::WApplication::instance()->triggerUpdate();
+                    updates->release();
+                    return;
+                }
+                m_connected = true;
+                m_connection.ready = true;
+                if (!detected_name.empty())
+                    m_detected_printer_name = detected_name;
+                if (m_save_connection)
+                    m_save_connection(m_connection);
+                apply_detected_printer(detected_name, slots);
+
+                std::size_t loaded_count = 0;
+                for (const auto& sl : slots)
+                    if (sl.has_filament)
+                        ++loaded_count;
+                m_detect_ok = true;
+                m_detect_message = "Connected to " +
+                                   (m_detected_printer_name.empty() ? m_connection.endpoint : m_detected_printer_name) +
+                                   (loaded_count > 0
+                                        ? " — detected " + std::to_string(loaded_count) +
+                                              " loaded filament slot(s) and preselected matching profiles."
+                                        : " — verify the printer, nozzle and filament below.");
+                m_page = 1;
+                render();
+                Wt::WApplication::instance()->triggerUpdate();
+                updates->release();
+            });
+        }
+    }).detach();
+}
+
 void SetupWizard::render()
 {
     clear();
@@ -906,8 +1164,8 @@ void SetupWizard::render()
     auto* heading = add_container(*this, "setup-wizard-heading");
     add_text(*heading, "Set up OrcaWebUI", "setup-wizard-title");
     add_text(*heading,
-             "Configure the shared default printer, process and filaments for this server. Each user still works on "
-             "their own independent models and projects.",
+             "Connect your printer once to configure the shared server defaults. Each user still works on their own "
+             "independent models and projects.",
              "setup-wizard-subtitle");
 
     const std::vector<std::string> vendors = profile_vendors();
@@ -925,7 +1183,7 @@ void SetupWizard::render()
         return;
     }
 
-    static constexpr const char* steps[] = {"Welcome", "Printer & process", "Filaments", "Review"};
+    static constexpr const char* steps[] = {"Connect printer", "Printer & nozzle", "Filaments", "Review"};
     auto* step_bar = add_container(*this, "setup-wizard-steps");
     for (std::size_t index = 0; index < std::size(steps); ++index) {
         auto* step = add_container(*step_bar, index == m_page ? "setup-wizard-step active" : "setup-wizard-step");
@@ -939,24 +1197,120 @@ void SetupWizard::render()
     const char* next_label = "Next";
 
     if (m_page == 0) {
-        add_text(*body, "Welcome to OrcaWebUI", "setup-wizard-card-title");
+        add_text(*body, "Connect your printer", "setup-wizard-card-title");
         add_text(*body,
-                 "This one-time setup configures the default printer and filaments shared across sessions on this "
-                 "server. Once finished, new sessions skip this wizard automatically.",
+                 "Enter your printer type and address first. OrcaWebUI will connect, detect your printer model and "
+                 "loaded filaments (when supported), and preselect matching profiles.",
                  "setup-wizard-copy");
-        auto* list = add_container(*body, "setup-wizard-list");
-        add_text(*list, "1. Choose your printer vendor, model and default process.", "setup-wizard-list-item");
-        add_text(*list, "2. Pick your default filament (and optional extra slots for AMS/IFS printers).",
-                 "setup-wizard-list-item");
-        add_text(*list, "3. Save as the shared server default (you can change it anytime in Prepare or Preferences).",
-                 "setup-wizard-list-item");
-        next_label = "Get started";
-        next = [this]() {
+
+        static constexpr PrinterHostType host_types[]{
+            PrinterHostType::flashforge, PrinterHostType::moonraker, PrinterHostType::octoprint,
+            PrinterHostType::prusalink,  PrinterHostType::prusaconnect, PrinterHostType::duet,
+            PrinterHostType::astrobox,   PrinterHostType::esp3d,     PrinterHostType::flashair,
+        };
+
+        auto* grid = add_container(*body, "setup-wizard-grid");
+        auto* host_field = add_container(*grid, "setup-wizard-field");
+        add_text(*host_field, "Printer host type", "transform-label");
+        auto* host_combo = host_field->addNew<Wt::WComboBox>();
+        host_combo->addStyleClass("profile-combo");
+        int current_host_idx = 0;
+        for (std::size_t i = 0; i < std::size(host_types); ++i) {
+            host_combo->addItem(printer_host_name(host_types[i]));
+            if (host_types[i] == m_connection.host)
+                current_host_idx = static_cast<int>(i);
+        }
+        host_combo->setCurrentIndex(current_host_idx);
+        host_combo->changed().connect([this, host_combo]() {
+            const int idx = host_combo->currentIndex();
+            if (idx >= 0 && static_cast<std::size_t>(idx) < std::size(host_types)) {
+                m_connection.host = host_types[static_cast<std::size_t>(idx)];
+                m_detect_message.clear();
+                render();
+            }
+        });
+
+        auto* endpoint_field = add_container(*grid, "setup-wizard-field");
+        add_text(*endpoint_field,
+                 m_connection.host == PrinterHostType::flashforge ? "Printer IP address" : "Printer URL (IP:port)",
+                 "transform-label");
+        auto* endpoint_input = endpoint_field->addNew<Wt::WLineEdit>(m_connection.endpoint);
+        endpoint_input->addStyleClass("override-input");
+        endpoint_input->setPlaceholderText(m_connection.host == PrinterHostType::flashforge
+                                               ? "192.168.1.50"
+                                               : "http://192.168.1.50:7125");
+
+        Wt::WLineEdit* serial_input = nullptr;
+        if (m_connection.host == PrinterHostType::flashforge) {
+            auto* serial_field = add_container(*grid, "setup-wizard-field");
+            add_text(*serial_field, "Serial number (local API)", "transform-label");
+            serial_input = serial_field->addNew<Wt::WLineEdit>(m_connection.serial_number);
+            serial_input->addStyleClass("override-input");
+            serial_input->setPlaceholderText("e.g. SNMM... (auto-filled by LAN scan)");
+        }
+
+        auto* key_field = add_container(*grid, "setup-wizard-field");
+        add_text(*key_field,
+                 m_connection.host == PrinterHostType::flashforge ? "Access code (local API)" : "API key / password",
+                 "transform-label");
+        auto* key_input = key_field->addNew<Wt::WLineEdit>(m_connection.api_key);
+        key_input->setEchoMode(Wt::EchoMode::Password);
+        key_input->addStyleClass("override-input");
+        key_input->setPlaceholderText(m_connection.host == PrinterHostType::flashforge
+                                          ? "8-character local access code"
+                                          : "Optional API key");
+
+        if (m_connection.host == PrinterHostType::flashforge) {
+            auto* lan_row = add_container(*body, "setup-wizard-slot-row");
+            auto* discover_btn = lan_row->addNew<Wt::WPushButton>(m_busy ? "Scanning..." : "Discover FlashForge on LAN");
+            discover_btn->addStyleClass("button button-quiet");
+            discover_btn->setEnabled(!m_busy);
+            discover_btn->clicked().connect([this]() { start_discover_flashforge(); });
+
+            if (!m_discovered.empty()) {
+                auto* disc_combo = lan_row->addNew<Wt::WComboBox>();
+                disc_combo->addStyleClass("profile-combo");
+                for (const auto& d : m_discovered)
+                    disc_combo->addItem(d.name + " (" + d.endpoint + ")");
+                disc_combo->changed().connect([this, disc_combo]() {
+                    const int idx = disc_combo->currentIndex();
+                    if (idx >= 0 && static_cast<std::size_t>(idx) < m_discovered.size()) {
+                        const auto& chosen = m_discovered[static_cast<std::size_t>(idx)];
+                        m_connection.endpoint = chosen.endpoint;
+                        m_connection.serial_number = chosen.serial_number;
+                        m_detected_printer_name = chosen.name;
+                        render();
+                    }
+                });
+            }
+        }
+
+        if (!m_detect_message.empty()) {
+            add_text(*body, m_detect_message,
+                     m_detect_ok ? "setup-wizard-copy setup-wizard-detect-ok" : "setup-wizard-warning");
+        }
+
+        auto* manual_row = add_container(*body, "setup-wizard-slot-row");
+        auto* offline_btn = manual_row->addNew<Wt::WPushButton>("Configure offline without connecting");
+        offline_btn->addStyleClass("button button-quiet button-small");
+        offline_btn->setEnabled(!m_busy);
+        offline_btn->clicked().connect([this]() {
             m_page = 1;
             render();
+        });
+
+        next_label = m_busy ? "Connecting..." : "Connect & detect";
+        next = [this, endpoint_input, serial_input, key_input]() {
+            if (m_busy)
+                return;
+            start_connect_and_detect(m_connection.host, endpoint_input->text().toUTF8(),
+                                     serial_input ? serial_input->text().toUTF8() : std::string{},
+                                     key_input->text().toUTF8());
         };
     } else if (m_page == 1) {
-        add_text(*body, "Printer and process", "setup-wizard-card-title");
+        add_text(*body, "Printer, nozzle and process", "setup-wizard-card-title");
+        if (m_detect_ok && !m_detect_message.empty())
+            add_text(*body, m_detect_message, "setup-wizard-copy setup-wizard-detect-ok");
         const ProfileCatalog& catalog = load_profile_catalog(m_selection.vendor);
         auto* grid = add_container(*body, "setup-wizard-grid");
 
@@ -1008,7 +1362,7 @@ void SetupWizard::render()
             }
 
             auto* printer_field = add_container(*grid, "setup-wizard-field");
-            add_text(*printer_field, "Printer", "transform-label");
+            add_text(*printer_field, "Printer & nozzle", "transform-label");
             auto* printer = printer_field->addNew<Wt::WComboBox>();
             printer->addStyleClass("profile-combo setup-wizard-printer");
             std::vector<std::string> printer_names;
@@ -1040,7 +1394,7 @@ void SetupWizard::render()
             });
 
             auto* process_field = add_container(*grid, "setup-wizard-field");
-            add_text(*process_field, "Process", "transform-label");
+            add_text(*process_field, "Default process", "transform-label");
             auto* process = process_field->addNew<Wt::WComboBox>();
             process->addStyleClass("profile-combo setup-wizard-process");
             std::vector<std::string> process_names;
@@ -1065,8 +1419,8 @@ void SetupWizard::render()
             });
 
             add_text(*body,
-                     catalog.vendor == "Custom" ? "Use the custom printer and firmware configuration in this project."
-                                                 : "The selected printer supplies its printable area, nozzle count and defaults.",
+                     catalog.vendor == "Custom" ? "Use the custom printer and firmware configuration as server default."
+                                                 : "The selected printer supplies its printable area, nozzle size and defaults.",
                      "setup-wizard-copy");
             next_label = "Choose filaments";
             next = [this]() {
@@ -1090,14 +1444,23 @@ void SetupWizard::render()
                      "setup-wizard-warning");
         } else {
             add_text(*body,
-                     "Pick your default filament (Slot 1). If you have a multi-filament printer (AMS/IFS), you can "
-                     "optionally add extra slots below — or skip this and sync loaded spools later in Device.",
+                     "Review or adjust the preselected filament slots below. Use the material buttons or search box "
+                     "to narrow the list.",
                      "setup-wizard-copy");
 
             auto lower_copy = [](std::string text) {
                 for (char& ch : text)
                     ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
                 return text;
+            };
+            auto add_color_swatch = [&](Wt::WContainerWidget& host, std::size_t slot_index) {
+                if (slot_index >= m_selection.filament_overrides.size())
+                    return;
+                const auto it = m_selection.filament_overrides[slot_index].find("filament_colour");
+                if (it == m_selection.filament_overrides[slot_index].end() || it->second.empty())
+                    return;
+                auto* swatch = add_container(host, "filament-color-swatch");
+                swatch->setAttributeValue("style", "background-color:" + it->second + ";");
             };
 
             auto* filter_row = add_container(*body, "setup-wizard-filter-row");
@@ -1147,7 +1510,9 @@ void SetupWizard::render()
                 primary_options.insert(primary_options.begin(), current_primary);
 
             auto* primary_field = add_container(*body, "setup-wizard-field");
-            add_text(*primary_field, "Slot 1 (Default filament)", "transform-label");
+            auto* primary_hdr = add_container(*primary_field, "setup-wizard-slot-row");
+            add_text(*primary_hdr, "Slot 1 (Default filament)", "transform-label");
+            add_color_swatch(*primary_hdr, 0);
             auto* primary = primary_field->addNew<Wt::WComboBox>();
             primary->addStyleClass("profile-combo setup-wizard-primary-filament");
             fill_combo(*primary, primary_options, current_primary);
@@ -1159,12 +1524,13 @@ void SetupWizard::render()
                      "transform-label setup-wizard-list-label");
             auto* slots_box = add_container(*body, "setup-wizard-slots-box");
             if (m_selection.additional_filaments.empty()) {
-                add_text(*slots_box, "No extra slots configured. Click \"Add slot\" below if you use multiple spools.",
+                add_text(*slots_box, "No extra slots configured. Click \"+ Add slot\" below if you use multiple spools.",
                          "setup-wizard-copy");
             } else {
                 for (std::size_t idx = 0; idx < m_selection.additional_filaments.size(); ++idx) {
                     auto* row = add_container(*slots_box, "setup-wizard-slot-row");
                     add_text(*row, "Slot " + std::to_string(idx + 2), "setup-wizard-slot-label");
+                    add_color_swatch(*row, idx + 1);
                     auto* combo = row->addNew<Wt::WComboBox>();
                     combo->addStyleClass("profile-combo");
                     std::vector<std::string> slot_options = filtered;
@@ -1182,8 +1548,10 @@ void SetupWizard::render()
                         if (idx < m_selection.additional_filaments.size()) {
                             m_selection.additional_filaments.erase(m_selection.additional_filaments.begin() +
                                                                    static_cast<std::ptrdiff_t>(idx));
+                            if (idx + 1 < m_selection.filament_overrides.size())
+                                m_selection.filament_overrides.erase(m_selection.filament_overrides.begin() +
+                                                                     static_cast<std::ptrdiff_t>(idx + 1));
                             m_selection.filament_map.clear();
-                            m_selection.filament_overrides.clear();
                             render();
                         }
                     });
@@ -1202,7 +1570,6 @@ void SetupWizard::render()
                     return;
                 m_selection.additional_filaments.push_back(add_combo->currentText().toUTF8());
                 m_selection.filament_map.clear();
-                m_selection.filament_overrides.clear();
                 render();
             });
 
@@ -1226,9 +1593,14 @@ void SetupWizard::render()
             add_text(*row, label, "setup-wizard-summary-label");
             add_text(*row, value, "setup-wizard-summary-value");
         };
+        if (!m_connection.endpoint.empty())
+            add_summary("Connected printer",
+                        std::string(printer_host_name(m_connection.host)) + " (" + m_connection.endpoint + ")");
+        else
+            add_summary("Connected printer", "Offline / not connected");
         add_summary("Vendor", m_selection.vendor);
-        add_summary("Printer", m_selection.printer);
-        add_summary("Process", m_selection.process);
+        add_summary("Printer & nozzle", m_selection.printer);
+        add_summary("Default process", m_selection.process);
         const std::vector<std::string> filaments = selected_filaments(m_selection);
         add_summary("Default filament (Slot 1)", filaments.empty() ? "None" : filaments.front());
         add_summary("Additional slots", filaments.size() <= 1 ? "None" : std::to_string(filaments.size() - 1));
@@ -1242,8 +1614,8 @@ void SetupWizard::render()
             add_summary("Slots", names);
         }
         add_text(*body,
-                 "Finishing saves this printer, process and filament setup as the shared default for all sessions on "
-                 "this server. Existing model files remain untouched and each session keeps its own project.",
+                 "Finishing saves this printer connection, profile and filament setup as the shared default for all "
+                 "sessions on this server. Each session keeps its own independent models and projects.",
                  "setup-wizard-copy");
         next_label = "Finish setup";
         next = [this]() {
@@ -1252,6 +1624,8 @@ void SetupWizard::render()
                     m_notify("The selected setup is no longer valid in the installed profile catalog.", NoticeKind::error);
                 return;
             }
+            if (!m_connection.endpoint.empty() && m_save_connection)
+                m_save_connection(m_connection);
             if (m_apply)
                 m_apply(m_selection);
             if (m_complete)
@@ -1263,6 +1637,7 @@ void SetupWizard::render()
     if (m_page > 0) {
         auto* back = actions->addNew<Wt::WPushButton>("Back");
         back->addStyleClass("button button-quiet setup-wizard-back");
+        back->setEnabled(!m_busy);
         back->clicked().connect([this]() {
             if (m_page > 0)
                 --m_page;
@@ -1271,6 +1646,7 @@ void SetupWizard::render()
     }
     auto* skip = actions->addNew<Wt::WPushButton>("Skip for now");
     skip->addStyleClass("button button-quiet setup-wizard-skip");
+    skip->setEnabled(!m_busy);
     skip->clicked().connect([this]() {
         if (m_complete)
             m_complete(false);
@@ -1278,6 +1654,7 @@ void SetupWizard::render()
     if (next) {
         auto* advance = actions->addNew<Wt::WPushButton>(next_label);
         advance->addStyleClass("button button-primary setup-wizard-next");
+        advance->setEnabled(!m_busy);
         advance->clicked().connect(std::move(next));
     }
 }
@@ -2099,11 +2476,19 @@ void PreparePanel::create_settings_area(Wt::WContainerWidget* parent)
     };
     struct SearchSection
     {
-        Wt::WText*                       heading{nullptr};
+        std::string                        title;
+        std::string                        tab;
+        Wt::WContainerWidget*              wrapper{nullptr};
+        Wt::WPushButton*                   toggle{nullptr};
+        Wt::WContainerWidget*              body{nullptr};
         std::vector<Wt::WContainerWidget*> fields;
+        std::vector<std::string>           keys;
+        bool                               expanded{false};
     };
     auto search_fields = std::make_shared<std::vector<SearchField>>();
     auto search_sections = std::make_shared<std::vector<SearchSection>>();
+    auto active_override_tab = std::make_shared<std::string>("Quality");
+    auto tab_buttons = std::make_shared<std::vector<std::pair<std::string, Wt::WPushButton*>>>();
     auto reset_fields = std::make_shared<std::vector<std::function<void()>>>();
     auto normalize_search = [](std::string text) {
         std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
@@ -2111,29 +2496,81 @@ void PreparePanel::create_settings_area(Wt::WContainerWidget* parent)
         });
         return text;
     };
-    Wt::WContainerWidget* active_field_host = overrides_card;
-    int                   active_search_section = -1;
-    auto begin_override_section = [&](const char* title) {
-        Wt::WText* heading = add_text(*overrides_card, title, "override-section-label");
-        active_field_host = add_container(*overrides_card, "override-field-section");
-        active_search_section = static_cast<int>(search_sections->size());
-        search_sections->push_back({heading, {}});
+    auto section_tab_for = [](std::string_view title) -> std::string {
+        if (title == "Shells and surfaces" || title == "Lines and walls" || title == "Ironing" ||
+            title == "Seams and scarf joints" || title == "Geometry quality")
+            return "Quality";
+        if (title == "Flow ratios" || title == "Bridge geometry")
+            return "Strength";
+        if (title == "Speeds" || title == "Print order" || title == "Acceleration" || title == "Jerk")
+            return "Speed";
+        if (title == "Support" || title == "Skirt and brim")
+            return "Support";
+        if (title == "Temperatures" || title == "Cooling" || title == "Retraction")
+            return "Filament";
+        return "Printer";
     };
-    auto searchable_field = [&](const char* label, const char* key) {
-        auto* field = add_container(*active_field_host, "override-field");
-        add_text(*field, label, "override-label");
-        search_fields->push_back({normalize_search(std::string(label) + " " + key), key, field,
-                                  active_search_section});
-        if (active_search_section >= 0)
-            (*search_sections)[active_search_section].fields.push_back(field);
-        return field;
-    };
+
     auto* override_search = m_override_search = overrides_card->addNew<Wt::WLineEdit>();
     override_search->addStyleClass("override-input override-search");
     override_search->setPlaceholderText("Find a print setting or native key");
     m_changed_only_override_filter =
         overrides_card->addNew<Wt::WCheckBox>("Show only manual settings changed from the profile");
     m_changed_only_override_filter->addStyleClass("travel-toggle override-changed-filter");
+
+    auto* top_override_actions = add_container(*overrides_card, "override-top-actions");
+    auto* apply = top_override_actions->addNew<Wt::WPushButton>("Apply overrides");
+    apply->addStyleClass("button button-secondary override-apply");
+    auto* reset_overrides = top_override_actions->addNew<Wt::WPushButton>("Reset to profile");
+    reset_overrides->addStyleClass("button button-quiet override-apply override-reset");
+
+    auto* override_tabs_bar = add_container(*overrides_card, "override-tabs");
+    static constexpr const char* override_tab_names[] = {"Quality", "Strength", "Speed", "Support", "Filament", "Printer"};
+    for (const char* tab_name : override_tab_names) {
+        auto* btn = override_tabs_bar->addNew<Wt::WPushButton>(tab_name);
+        btn->addStyleClass(std::string(tab_name) == *active_override_tab ? "button button-primary button-small override-tab-btn"
+                                                                         : "button button-quiet button-small override-tab-btn");
+        tab_buttons->emplace_back(tab_name, btn);
+    }
+
+    auto* override_sections_host = add_container(*overrides_card, "override-sections-host");
+    Wt::WContainerWidget* active_field_host = override_sections_host;
+    int                   active_search_section = -1;
+    auto begin_override_section = [&](const char* title) {
+        const std::string tab = section_tab_for(title);
+        const bool first_in_tab = std::none_of(search_sections->begin(), search_sections->end(),
+                                               [&](const SearchSection& s) { return s.tab == tab; });
+        auto* wrapper = add_container(*override_sections_host, "override-accordion");
+        auto* toggle = wrapper->addNew<Wt::WPushButton>(std::string(first_in_tab ? "▾ " : "▸ ") + title);
+        toggle->addStyleClass("override-section-toggle");
+        active_field_host = add_container(*wrapper, "override-field-section");
+        active_field_host->setHidden(!first_in_tab);
+        active_search_section = static_cast<int>(search_sections->size());
+        search_sections->push_back({title, tab, wrapper, toggle, active_field_host, {}, {}, first_in_tab});
+        const std::size_t idx = static_cast<std::size_t>(active_search_section);
+        toggle->clicked().connect([search_sections, idx]() {
+            SearchSection& sec = (*search_sections)[idx];
+            sec.expanded = !sec.expanded;
+            sec.body->setHidden(!sec.expanded);
+            std::string label = sec.toggle->text().toUTF8();
+            if (label.rfind("▾ ", 0) == 0)
+                label.replace(0, 4, "▸ ");
+            else if (label.rfind("▸ ", 0) == 0)
+                label.replace(0, 4, "▾ ");
+            sec.toggle->setText(label);
+        });
+    };
+    auto searchable_field = [&](const char* label, const char* key, bool wide = false) {
+        auto* field = add_container(*active_field_host, wide ? "override-field override-field-wide" : "override-field");
+        add_text(*field, label, "override-label");
+        search_fields->push_back({normalize_search(std::string(label) + " " + key), key, field,
+                                  active_search_section});
+        if (active_search_section >= 0) {
+            (*search_sections)[active_search_section].fields.push_back(field);
+            (*search_sections)[active_search_section].keys.emplace_back(key);
+        }
+        return field;
+    };
     auto add_override = [&](const char* label, const char* key) {
         auto* input = searchable_field(label, key)->addNew<Wt::WLineEdit>();
         input->addStyleClass("override-input");
@@ -2148,7 +2585,7 @@ void PreparePanel::create_settings_area(Wt::WContainerWidget* parent)
         return input;
     };
     auto add_textarea_override = [&](const char* label, const char* key) {
-        auto* area = searchable_field(label, key)->addNew<Wt::WTextArea>();
+        auto* area = searchable_field(label, key, true)->addNew<Wt::WTextArea>();
         area->addStyleClass("override-textarea");
         area->setRows(6);
         area->setPlaceholderText("Leave blank to use the selected profile");
@@ -2821,10 +3258,17 @@ void PreparePanel::create_settings_area(Wt::WContainerWidget* parent)
         add_textarea_override("Process extrusion-role-change G-code", "process_change_extrusion_role_gcode");
     auto* change_extrusion_role_gcode =
         add_textarea_override("Extrusion-role-change G-code", "change_extrusion_role_gcode");
-    auto filter_overrides = [this, normalize_search, override_search, search_fields, search_sections]() {
+    auto filter_overrides = [this, normalize_search, override_search, search_fields, search_sections,
+                             active_override_tab, tab_buttons]() {
         const std::string query = normalize_search(override_search->text().toUTF8());
         const PrintOverrides overrides = m_settings.snapshot().overrides;
         const bool changed_only = m_changed_only_override_filter->isChecked();
+        const bool filtering = !query.empty() || changed_only;
+        for (const auto& [name, btn] : *tab_buttons) {
+            const bool active = !filtering && name == *active_override_tab;
+            btn->setStyleClass(active ? "button button-primary button-small override-tab-btn"
+                                      : "button button-quiet button-small override-tab-btn");
+        }
         std::vector<bool> section_has_match(search_sections->size(), false);
         for (const SearchField& search_field : *search_fields) {
             const bool query_matches = query.empty() || search_field.terms.find(query) != std::string::npos;
@@ -2834,17 +3278,34 @@ void PreparePanel::create_settings_area(Wt::WContainerWidget* parent)
             if (matches && search_field.section >= 0)
                 section_has_match[static_cast<std::size_t>(search_field.section)] = true;
         }
-        for (std::size_t index = 0; index < search_sections->size(); ++index)
-            (*search_sections)[index].heading->setHidden(!section_has_match[index]);
+        for (std::size_t index = 0; index < search_sections->size(); ++index) {
+            SearchSection& sec = (*search_sections)[index];
+            const bool in_tab = filtering || sec.tab == *active_override_tab;
+            const bool visible = in_tab && section_has_match[index];
+            sec.wrapper->setHidden(!visible);
+            std::size_t mod_count = 0;
+            for (const std::string& k : sec.keys)
+                if (overrides.find(k) != overrides.end())
+                    ++mod_count;
+            const bool open = filtering ? visible : sec.expanded;
+            sec.body->setHidden(!open);
+            std::string label = std::string(open ? "▾ " : "▸ ") + sec.title;
+            if (mod_count > 0)
+                label += "  (" + std::to_string(mod_count) + " modified)";
+            sec.toggle->setText(label);
+        }
     };
+    for (const auto& [name, btn] : *tab_buttons) {
+        btn->clicked().connect([active_override_tab, filter_overrides, name]() {
+            *active_override_tab = name;
+            filter_overrides();
+        });
+    }
     m_filter_overrides = filter_overrides;
     override_search->textInput().connect(filter_overrides);
     override_search->changed().connect(filter_overrides);
     m_changed_only_override_filter->changed().connect(filter_overrides);
-    auto* apply = overrides_card->addNew<Wt::WPushButton>("Apply overrides");
-    apply->addStyleClass("button button-secondary override-apply");
-    auto* reset_overrides = overrides_card->addNew<Wt::WPushButton>("Reset overrides to profile");
-    reset_overrides->addStyleClass("button button-quiet override-apply override-reset");
+    filter_overrides();
     reset_overrides->clicked().connect([this]() {
         ProfileSelection current = m_settings.snapshot();
         const bool native_drafts =

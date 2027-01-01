@@ -476,10 +476,16 @@ void ApplicationFrame::show_setup_wizard(bool notify_unavailable)
     dialog->setWidth(Wt::WLength(920, Wt::LengthUnit::Pixel));
     dialog->contents()->addNew<SetupWizard>(
         m_project_settings,
+        m_printer_connection,
+        m_session_updates,
         [this](const ProfileSelection& selection) {
             m_project_settings.commit(selection);
             store_project_profiles(selection);
             m_setup_wizard_applied = true;
+        },
+        [this](const PrinterConnection& connection) {
+            m_printer_connection.set(connection);
+            store_connection_preferences(connection, m_web_preferences.snapshot());
         },
         [dialog](bool) { dialog->accept(); },
         [this](const char* message, NoticeKind kind) { show_notice(message, kind); });

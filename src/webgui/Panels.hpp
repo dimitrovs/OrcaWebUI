@@ -135,21 +135,41 @@ class SetupWizard final : public Wt::WContainerWidget
 {
 public:
     SetupWizard(ProjectSettings& settings,
+                PrinterConnectionSettings& printer_connection,
+                SessionUpdates& session_updates,
                 std::function<void(const ProfileSelection&)> apply,
+                std::function<void(const PrinterConnection&)> save_connection,
                 std::function<void(bool)> complete,
                 NoticeCallback notify);
+    ~SetupWizard() override;
 
 private:
     void render();
+    void start_discover_flashforge();
+    void start_connect_and_detect(PrinterHostType host, std::string endpoint,
+                                  std::string serial, std::string api_key);
+    void apply_detected_printer(const std::string& printer_name,
+                                const std::vector<FlashforgeSlotInfo>& slots);
 
-    ProjectSettings&                         m_settings;
-    ProfileSelection                         m_selection;
-    std::function<void(const ProfileSelection&)> m_apply;
-    std::function<void(bool)>                m_complete;
-    NoticeCallback                           m_notify;
-    std::size_t                              m_page{0};
-    std::string                              m_filament_filter;
-    std::string                              m_filament_material;
+    ProjectSettings&                              m_settings;
+    PrinterConnectionSettings&                    m_printer_connection;
+    SessionUpdates&                               m_updates;
+    ProfileSelection                              m_selection;
+    PrinterConnection                             m_connection;
+    std::function<void(const ProfileSelection&)>  m_apply;
+    std::function<void(const PrinterConnection&)> m_save_connection;
+    std::function<void(bool)>                     m_complete;
+    NoticeCallback                                m_notify;
+    std::shared_ptr<std::atomic_bool>             m_alive;
+    std::size_t                                   m_page{0};
+    bool                                          m_busy{false};
+    bool                                          m_connected{false};
+    std::string                                   m_detect_message;
+    bool                                          m_detect_ok{false};
+    std::string                                   m_detected_printer_name;
+    std::vector<FlashforgeDiscoveredHost>         m_discovered;
+    std::string                                   m_filament_filter;
+    std::string                                   m_filament_material;
 };
 
 // These panels are the Wt counterparts of the native Prepare, Preview,
