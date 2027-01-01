@@ -39,6 +39,13 @@ configuration volume expected by `lscr.io/linuxserver/orcaslicer:latest`:
 - `PUID`, `PGID`, `TZ`, and `UMASK` match the LinuxServer user/group/time model.
 - Setting both `CUSTOM_USER` and `PASSWORD` enables Nginx HTTP basic auth.
 - `ORCA_WEB_THREADS` controls the number of Wt server threads (default `2`).
+- `ORCA_MCP_ENABLED` enables the built-in MCP server (default `1`). Nginx
+  exposes it at `http://<host>:3000/mcp` and `https://<host>:3001/mcp`
+  (bypassing HTTP Basic Auth in favor of MCP Bearer token authentication).
+  The Bearer token is read from `ORCA_MCP_TOKEN` or persisted owner-only
+  (`0600`) at `/config/orcaslicer-web/mcp/token` (with discovery metadata in
+  `/config/orcaslicer-web/mcp/server.json`). Pass `--mcp` / `--mcp-port=N`
+  for standalone builds.
 
 Build and run it directly:
 

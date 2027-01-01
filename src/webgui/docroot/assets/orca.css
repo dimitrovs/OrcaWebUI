@@ -953,7 +953,8 @@ input {
     gap: 5px;
 }
 
-.filament-slot-row:not(.filament-primary-row) > .filament-slot-label {
+.filament-slot-row:not(.filament-primary-row) > .filament-slot-label,
+.filament-slot-row:not(.filament-primary-row) > .filament-slot-header {
     margin: 0;
     grid-column: 1 / -1;
 }
@@ -2871,6 +2872,54 @@ input {
 .device-flashforge-refresh {
     justify-self: start;
     margin-top: 4px;
+}
+
+.device-flashforge-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.device-flashforge-slots {
+    display: grid;
+    gap: 6px;
+    margin-top: 6px;
+    padding: 10px;
+    border: 1px solid var(--line-soft);
+    border-radius: 8px;
+    background: var(--surface);
+}
+
+.device-flashforge-slot-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.875rem;
+}
+
+.filament-slot-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.filament-color-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+    color: var(--ink-muted);
+}
+
+.filament-color-swatch {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    border: 1px solid rgba(15, 23, 42, 0.28);
+    flex-shrink: 0;
 }
 
 .device-flashforge-mappings {

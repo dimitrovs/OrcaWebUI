@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Wt supplies omitted settings from its built-in defaults.
+  max-request-size is in KiB: 1048577 KiB = 1 GiB + 1 KiB, leaving room for
+  multipart framing above SessionStore::max_file_size (1 GiB).
+-->
+<server>
+    <application-settings location="*">
+        <max-request-size>1048577</max-request-size>
+        <trusted-proxy-config>
+            <original-ip-header>X-Forwarded-For</original-ip-header>
+            <trusted-proxies>
+                <proxy>127.0.0.1/32</proxy>
+                <proxy>::1/128</proxy>
+            </trusted-proxies>
+        </trusted-proxy-config>
+    </application-settings>
+</server>

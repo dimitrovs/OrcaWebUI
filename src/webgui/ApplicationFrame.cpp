@@ -1,4 +1,5 @@
 #include "ApplicationFrame.hpp"
+#include "mcp/WebSessionRegistry.hpp"
 
 #include "model/CookieCodec.hpp"
 #include "model/Localization.hpp"
@@ -12,6 +13,9 @@
 #include <Wt/WMessageBox.h>
 #include <Wt/WPushButton.h>
 #include <Wt/WServer.h>
+
+#include <chrono>
+#include <future>
 #include <Wt/WText.h>
 #include <Wt/WTimer.h>
 
@@ -87,10 +91,12 @@ ApplicationFrame::ApplicationFrame()
     if (!setup_wizard_completed() && !profile_vendors().empty())
         show_setup_wizard(false);
     install_ui_translation();
+    register_mcp_session();
 }
 
 ApplicationFrame::~ApplicationFrame()
 {
+    unregister_mcp_session();
     m_alive->store(false, std::memory_order_release);
     m_slice_job.cancel_and_wait();
     m_gcode_import_job.cancel_and_wait();
@@ -665,9 +671,13 @@ void ApplicationFrame::show_workspace(Workspace workspace)
     case Workspace::device:
         m_content->addNew<DevicePanel>(m_store, m_project_settings, m_printer_connection, m_session_output,
                                        m_device_client,
-                                       m_session_updates, [this]() {
+                                       m_session_updates,
+                                       [this]() {
                                            store_connection_preferences(
                                                m_printer_connection.snapshot(), m_web_preferences.snapshot());
+                                       },
+                                       [this](const ProfileSelection& profiles) {
+                                           store_project_profiles(profiles);
                                        });
         break;
     case Workspace::project:
@@ -794,10 +804,8 @@ bool ApplicationFrame::start_project_save()
             if (auto* server = Wt::WServer::instance()) {
                 server->post(session_id, [this, alive, generation, updates,
                                          result = std::move(result)]() mutable {
-                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance()) {
-                        updates->release();
+                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance())
                         return;
-                    }
                     if (!complete_project_save_view(m_project_save_state, generation, std::move(result))) {
                         updates->release();
                         return;
@@ -927,10 +935,8 @@ void ApplicationFrame::start_backup_save()
             if (auto* server = Wt::WServer::instance()) {
                 server->post(session_id, [this, alive, updates, generation, token, stored,
                                          failure = std::move(failure)]() mutable {
-                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance()) {
-                        updates->release();
+                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance())
                         return;
-                    }
                     finish_backup_save(generation, token, stored, std::move(failure));
                     Wt::WApplication::instance()->triggerUpdate();
                     updates->release();
@@ -1004,10 +1010,8 @@ void ApplicationFrame::restore_backup_archive()
         path, [this, alive, session_id, updates](ProjectFileResult result) {
             if (auto* server = Wt::WServer::instance()) {
                 server->post(session_id, [this, alive, updates, result = std::move(result)]() mutable {
-                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance()) {
-                        updates->release();
+                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance())
                         return;
-                    }
                     finish_backup_restore(std::move(result));
                     Wt::WApplication::instance()->triggerUpdate();
                     updates->release();
@@ -1287,10 +1291,8 @@ void ApplicationFrame::start_plate_slice(std::uint64_t plate_id, std::size_t bat
             if (auto* server = Wt::WServer::instance()) {
                 server->post(session_id, [this, alive, generation, updates,
                                          plate_id, result = std::move(result)]() mutable {
-                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance()) {
-                        updates->release();
+                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance())
                         return;
-                    }
                     SliceViewState& state = slice_state_for(plate_id);
                     if (!complete_slice_view(state, generation, std::move(result))) {
                         updates->release();
@@ -1311,7 +1313,6 @@ void ApplicationFrame::start_plate_slice(std::uint64_t plate_id, std::size_t bat
                     }
                     if (m_slice_batch.active) {
                         m_slice_batch.record(completed.success && result_current, completed.canceled);
-                        updates->release();
                         if (completed.canceled || m_slice_batch.canceled) {
                             m_slice_batch.finish();
                             m_current_slice_plate_id = 0;
@@ -1327,6 +1328,7 @@ void ApplicationFrame::start_plate_slice(std::uint64_t plate_id, std::size_t bat
                         } else {
                             finish_slice_all();
                         }
+                        updates->release();
                         return;
                     }
                     if (completed.success && result_current)
@@ -1554,10 +1556,8 @@ bool ApplicationFrame::open_gcode_file(const std::filesystem::path& spool_path, 
             if (auto* server = Wt::WServer::instance()) {
                 server->post(session_id, [this, alive, generation, updates, stored_path, display_name, bytes,
                                          result = std::move(result)]() mutable {
-                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance()) {
-                        updates->release();
+                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance())
                         return;
-                    }
                     if (!complete_slice_view(m_imported_gcode_state, generation, std::move(result))) {
                         updates->release();
                         return;
@@ -1644,10 +1644,8 @@ bool ApplicationFrame::start_calibration(CalibrationRequest request)
             if (auto* server = Wt::WServer::instance())
                 server->post(session_id, [this, alive, generation, updates,
                                            result = std::move(result)]() mutable {
-                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance()) {
-                        updates->release();
+                    if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance())
                         return;
-                    }
                     if (!complete_slice_view(m_calibration_state, generation, std::move(result))) {
                         updates->release();
                         return;
@@ -1942,6 +1940,97 @@ void ApplicationFrame::apply_color_theme(ColorTheme theme)
         "for(const name of classes)node.classList.remove(name);node.classList.add('" + theme_class + "');" +
         std::string(m_web_preferences.snapshot().reduce_motion ? "node.classList.add('reduce-motion');" : "") +
         "}})();");
+}
+
+void ApplicationFrame::register_mcp_session()
+{
+    auto* application = Wt::WApplication::instance();
+    if (!application)
+        return;
+    m_session_id = application->sessionId();
+    const std::string session_id = m_session_id;
+    const auto alive = m_alive;
+
+    auto workspace_name = [](Workspace ws) -> std::string {
+        switch (ws) {
+        case Workspace::prepare: return "prepare";
+        case Workspace::preview: return "preview";
+        case Workspace::calibration: return "calibration";
+        case Workspace::device: return "device";
+        case Workspace::project: return "project";
+        case Workspace::preferences: return "preferences";
+        }
+        return "prepare";
+    };
+
+    WebSessionCallbacks callbacks;
+    callbacks.get_summary = [this, alive, session_id, workspace_name]() -> WebSessionSummary {
+        WebSessionSummary summary;
+        summary.session_id = session_id;
+        if (!alive->load(std::memory_order_acquire))
+            return summary;
+        const ProfileSelection profiles = m_project_settings.snapshot();
+        summary.workspace       = workspace_name(m_workspace);
+        summary.active_plate_id = m_store.active_plate_id();
+        summary.plate_count     = m_store.plates().size();
+        summary.model_count     = m_store.models().size();
+        summary.vendor          = profiles.vendor;
+        summary.printer         = profiles.printer;
+        summary.process         = profiles.process;
+        summary.filament        = profiles.filament;
+        summary.slicing         = m_slice_job.running();
+        return summary;
+    };
+    callbacks.pull_snapshot = [this, alive, get_summary = callbacks.get_summary]() -> WebSessionSnapshot {
+        WebSessionSnapshot snap;
+        if (!alive->load(std::memory_order_acquire))
+            return snap;
+        snap.summary  = get_summary();
+        snap.profiles = m_project_settings.snapshot();
+        snap.plates   = m_store.plates();
+        snap.models   = m_store.models();
+        return snap;
+    };
+    callbacks.push_profiles = [this, alive, session_id](const ProfileSelection& profiles, std::string& error) -> bool {
+        auto* server = Wt::WServer::instance();
+        if (!server || !alive->load(std::memory_order_acquire)) {
+            error = "Browser session is no longer active.";
+            return false;
+        }
+        auto done = std::make_shared<std::promise<bool>>();
+        auto fut  = done->get_future();
+        server->post(session_id, [this, alive, profiles, done]() {
+            if (!alive->load(std::memory_order_acquire) || !Wt::WApplication::instance()) {
+                done->set_value(false);
+                return;
+            }
+            m_project_settings.commit(profiles);
+            store_project_profiles(profiles);
+            refresh_slice_freshness();
+            show_notice("Profiles updated from MCP client.", NoticeKind::information);
+            Wt::WApplication::instance()->triggerUpdate();
+            done->set_value(true);
+        });
+        if (fut.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+            error = "Timed out waiting for browser session.";
+            return false;
+        }
+        if (!fut.get()) {
+            error = "Browser session closed before applying profiles.";
+            return false;
+        }
+        return true;
+    };
+
+    WebSessionRegistry::instance().register_session(session_id, std::move(callbacks));
+}
+
+void ApplicationFrame::unregister_mcp_session()
+{
+    if (!m_session_id.empty()) {
+        WebSessionRegistry::instance().unregister_session(m_session_id);
+        m_session_id.clear();
+    }
 }
 
 } // namespace orca::web

@@ -68,6 +68,9 @@ NormalizedEndpoint normalize_printer_endpoint(const std::string& input, PrinterH
     while (!value.empty() && value.back() == '/')
         value.pop_back();
 
+    if (host_type == PrinterHostType::flashforge && !value.empty() && value.find("://") == std::string::npos)
+        value = "http://" + value;
+
     const bool http  = value.rfind("http://", 0) == 0;
     const bool https = value.rfind("https://", 0) == 0;
     const auto scheme_end = value.find("://");

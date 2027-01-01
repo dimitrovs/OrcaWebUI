@@ -54,9 +54,9 @@ bool SliceJob::start(const std::vector<ModelFile>& inputs,
         } catch (...) {
             result.error = "Slicing failed with an unknown error.";
         }
+        m_running.store(false, std::memory_order_release);
         if (complete)
             complete(std::move(result));
-        m_running.store(false, std::memory_order_release);
     });
     return true;
 }

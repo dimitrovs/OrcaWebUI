@@ -39,6 +39,9 @@ endorsement.
 - Server-side print-host integrations for FlashForge, including LAN printer
   discovery, IFS material mapping, local API print options, live status and
   temperature, fan and print-job controls, plus other upstream print hosts.
+- Built-in Model Context Protocol (MCP) server exposed at `/mcp` over HTTP/HTTPS
+  (ports `3000`/`3001`) with Bearer token authentication, headless slicing/model
+  tools, and live browser session inspection/sync.
 - A multi-stage Docker image with HTTP and HTTPS endpoints, persistent
   configuration and optional basic authentication.
 

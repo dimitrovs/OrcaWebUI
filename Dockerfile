@@ -42,8 +42,10 @@ COPY deps /src/deps
 # Network fetches inside the dependency build can be reset by the remote end;
 # retrying in place keeps the dependencies already built in this layer.
 RUN --mount=type=cache,target=/src/deps/DL_CACHE \
-    attempt=1; \
-    until ./build_linux.sh -dr -j "${BUILD_JOBS}" -- -DSLIC3R_CAD=OFF; do \
+    git config --global http.version HTTP/1.1 \
+    && git config --global http.postBuffer 524288000 \
+    && attempt=1; \
+    until ./build_linux.sh -dr -j "${BUILD_JOBS}" -- -DSLIC3R_CAD=OFF -DDEP_WXWIDGETS=OFF -DDEP_DATACHANNEL=OFF; do \
         if [ "${attempt}" -ge 5 ]; then exit 1; fi; \
         attempt=$((attempt + 1)); \
         echo "Dependency build failed, retrying (${attempt}/5)"; \
@@ -109,6 +111,7 @@ RUN cmake -S /src -B /src/build -G Ninja \
 
 RUN mkdir -p /opt/orca-web/bin /opt/orca-web/share/orcaslicer-web \
     && install -m 0755 /src/build/src/webgui/OrcaSlicerWeb /opt/orca-web/bin/OrcaSlicerWeb \
+    && install -m 0644 /src/src/webgui/wt_config.xml /opt/orca-web/share/orcaslicer-web/wt_config.xml \
     && cp -a /src/src/webgui/docroot /opt/orca-web/share/orcaslicer-web/docroot \
     && cp -a /src/resources /opt/orca-web/share/orcaslicer-web/resources \
     && cp -a /src/resources/fonts /opt/orca-web/share/orcaslicer-web/fonts \
@@ -122,6 +125,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     ORCA_WEB_BACKUP_DIR=/config/orcaslicer-web/backups \
     ORCA_WEB_PROFILE_DIR=/opt/orca-web/share/orcaslicer-web/resources/profiles \
     ORCA_WEB_THREADS=2 \
+    ORCA_MCP_ENABLED=1 \
+    ORCA_MCP_PORT=13619 \
     PUID=1000 \
     PGID=1000 \
     UMASK=022 \
@@ -156,8 +161,7 @@ WORKDIR /config
 STOPSIGNAL SIGTERM
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8080/ >/dev/null \
-        && code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/)" \
-        && [ "$code" = "200" -o "$code" = "401" ] || exit 1
+    CMD curl -fsS http://127.0.0.1:8080/healthz >/dev/null \
+        && curl -fsS http://127.0.0.1:3000/healthz >/dev/null || exit 1
 
 ENTRYPOINT ["/usr/local/bin/orca-web-entrypoint"]

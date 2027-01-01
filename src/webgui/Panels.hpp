@@ -559,6 +559,7 @@ private:
     Wt::WComboBox*              m_process_combo{nullptr};
     Wt::WComboBox*              m_filament_combo{nullptr};
     Wt::WComboBox*              m_filament_extruder_combo{nullptr};
+    Wt::WContainerWidget*       m_filament_primary_color_badge{nullptr};
     Wt::WContainerWidget*       m_filament_slots_host{nullptr};
     Wt::WContainerWidget*       m_filament_slot_editor_host{nullptr};
     Wt::WPushButton*            m_filament_primary_settings_button{nullptr};
@@ -716,7 +717,8 @@ public:
     DevicePanel(SessionStore& store, ProjectSettings& project_settings, PrinterConnectionSettings& settings,
                 SessionOutputSettings& output,
                 Wt::Http::Client& client, SessionUpdates& session_updates,
-                std::function<void()> persist_connection = {});
+                std::function<void()> persist_connection = {},
+                std::function<void(const ProfileSelection&)> persist_profile = {});
     ~DevicePanel() override;
 
 private:
@@ -760,7 +762,9 @@ private:
     void finish_flashforge_operation(FlashforgeOperationResult result);
     void finish_flashforge_preparation(FlashforgePrepareResult result, bool for_upload,
                                        std::uint64_t profile_revision);
+    void rebuild_flashforge_loaded_slots();
     void rebuild_flashforge_mappings();
+    void sync_flashforge_filaments_to_project();
     FlashforgeUploadOptions flashforge_upload_options() const;
     void pause_print();
     void cancel_print();
@@ -795,6 +799,7 @@ private:
     Wt::Http::Client&         m_client;
     SessionUpdates&           m_updates;
     std::function<void()>     m_persist_connection;
+    std::function<void(const ProfileSelection&)> m_persist_profile;
     std::shared_ptr<std::atomic_bool> m_alive;
     PrinterHostJob            m_printer_job;
     FlashforgePrepareJob      m_flashforge_job;
@@ -832,6 +837,7 @@ private:
     Wt::WContainerWidget*     m_history_card{nullptr};
     Wt::WContainerWidget*     m_webcam_card{nullptr};
     Wt::WContainerWidget*     m_flashforge_options{nullptr};
+    Wt::WContainerWidget*     m_flashforge_slots_host{nullptr};
     Wt::WContainerWidget*     m_flashforge_mapping_host{nullptr};
     Wt::WText*                m_flashforge_status{nullptr};
     Wt::WCheckBox*            m_flashforge_leveling{nullptr};
@@ -839,6 +845,7 @@ private:
     Wt::WCheckBox*            m_flashforge_ifs{nullptr};
     Wt::WCheckBox*            m_flashforge_flow{nullptr};
     Wt::WPushButton*          m_flashforge_refresh_button{nullptr};
+    Wt::WPushButton*          m_flashforge_sync_button{nullptr};
     Wt::WPushButton*          m_flashforge_discover_button{nullptr};
     Wt::WComboBox*            m_flashforge_discovered_combo{nullptr};
     Wt::WText*                m_flashforge_discovery_status{nullptr};

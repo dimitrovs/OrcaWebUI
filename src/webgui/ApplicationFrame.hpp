@@ -100,7 +100,10 @@ private:
     void store_connection_preferences(const PrinterConnection& connection, const WebPreferencesState& preferences);
     void store_project_profiles(const ProfileSelection& profiles);
     void apply_color_theme(ColorTheme theme);
+    void register_mcp_session();
+    void unregister_mcp_session();
 
+    std::string       m_session_id;
     SessionStore      m_store;
     ProjectSettings   m_project_settings;
     SessionOutputSettings m_session_output;

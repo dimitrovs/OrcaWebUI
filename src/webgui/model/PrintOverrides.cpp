@@ -911,6 +911,26 @@ ParsedPrintOverrides parse_print_overrides(const PrintOverrideInput& input)
                             result.error, "Maximum jerk E"))
         return result;
 
+    if (!input.filament_colour.empty()) {
+        std::string color = input.filament_colour;
+        while (!color.empty() && std::isspace(static_cast<unsigned char>(color.front())))
+            color.erase(color.begin());
+        while (!color.empty() && std::isspace(static_cast<unsigned char>(color.back())))
+            color.pop_back();
+        if (!color.empty() && color.front() != '#')
+            color.insert(color.begin(), '#');
+        const bool valid_hex = color.size() == 7 && color.front() == '#' &&
+                               std::all_of(color.begin() + 1, color.end(),
+                                           [](unsigned char c) { return std::isxdigit(c) != 0; });
+        if (!valid_hex) {
+            result.error = "Filament color must be a 6-digit hex color such as #FFFFFF.";
+            return result;
+        }
+        for (std::size_t index = 1; index < color.size(); ++index)
+            color[index] = static_cast<char>(std::toupper(static_cast<unsigned char>(color[index])));
+        result.values["filament_colour"] = std::move(color);
+    }
+
     result.ok = true;
     return result;
 }
@@ -1199,6 +1219,7 @@ ParsedPrintOverrides parse_print_overrides(const PrintOverrides& values)
         {"layer_change_gcode", &PrintOverrideInput::layer_change_gcode},
         {"process_change_extrusion_role_gcode", &PrintOverrideInput::process_change_extrusion_role_gcode},
         {"change_extrusion_role_gcode", &PrintOverrideInput::change_extrusion_role_gcode},
+        {"filament_colour", &PrintOverrideInput::filament_colour},
     };
 
     PrintOverrideInput input;

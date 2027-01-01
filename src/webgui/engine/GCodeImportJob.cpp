@@ -35,9 +35,9 @@ bool GCodeImportJob::start(const std::filesystem::path& path, GCodeImportCallbac
         } catch (...) {
             result.error = "The G-code file could not be parsed.";
         }
+        m_running.store(false, std::memory_order_release);
         if (complete)
             complete(std::move(result));
-        m_running.store(false, std::memory_order_release);
     });
     return true;
 }

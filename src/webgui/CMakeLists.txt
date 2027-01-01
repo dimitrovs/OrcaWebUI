@@ -203,6 +203,31 @@ if (TARGET libslic3r)
     )
 endif ()
 
+if (TARGET libslic3r)
+    add_library(orcaslicer_webgui_mcp STATIC
+        mcp/WebSessionRegistry.cpp
+        mcp/WebSessionRegistry.hpp
+        mcp/WebMcpWorkspace.cpp
+        mcp/WebMcpWorkspace.hpp
+        mcp/WebMcpServer.cpp
+        mcp/WebMcpServer.hpp
+    )
+    target_include_directories(orcaslicer_webgui_mcp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(orcaslicer_webgui_mcp PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_BINARY_DIR}/src/libslic3r
+    )
+    target_compile_features(orcaslicer_webgui_mcp PUBLIC cxx_std_17)
+    target_link_libraries(orcaslicer_webgui_mcp PUBLIC
+        orcaslicer_webgui_model
+        orcaslicer_webgui_engine
+        orcaslicer_webgui_printers
+        libslic3r_automation
+        libslic3r
+        Threads::Threads
+    )
+endif ()
+
 add_executable(OrcaSlicerWeb
     main.cpp
     ApplicationFrame.cpp
@@ -215,6 +240,12 @@ add_executable(OrcaSlicerWeb
     Panels.cpp
     Panels.hpp
 )
+if (NOT TARGET libslic3r)
+    target_sources(OrcaSlicerWeb PRIVATE
+        mcp/WebSessionRegistry.cpp
+        mcp/WebSessionRegistry.hpp
+    )
+endif ()
 if (TARGET libslic3r)
     # libslic3r_cgal uses AABBMesh from libslic3r while libslic3r links
     # libslic3r_cgal. The desktop GUI incidentally pulls AABBMesh before
@@ -228,6 +259,7 @@ target_include_directories(OrcaSlicerWeb PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(OrcaSlicerWeb PRIVATE cxx_std_17)
 target_compile_definitions(OrcaSlicerWeb PRIVATE
     ORCA_WEBGUI_DOCROOT="${CMAKE_CURRENT_SOURCE_DIR}/docroot"
+    ORCA_WEBGUI_WT_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/wt_config.xml"
 )
 if (EXISTS "${_webgui_i18n_dir}")
     target_compile_definitions(OrcaSlicerWeb PRIVATE
@@ -249,9 +281,10 @@ target_link_libraries(OrcaSlicerWeb PRIVATE
     Threads::Threads
 )
 if (TARGET libslic3r)
-    target_link_libraries(OrcaSlicerWeb PRIVATE libslic3r nanosvg orcaslicer_webgui_printers)
+    target_link_libraries(OrcaSlicerWeb PRIVATE libslic3r nanosvg orcaslicer_webgui_printers orcaslicer_webgui_mcp)
     target_compile_definitions(OrcaSlicerWeb PRIVATE
         ORCA_WEBGUI_HAS_LIBSLIC3R=1
+        ORCA_WEBGUI_HAS_MCP=1
         ORCA_WEBGUI_FONT_DIR="${CMAKE_SOURCE_DIR}/resources/fonts"
     )
 endif ()
@@ -280,6 +313,7 @@ add_dependencies(OrcaSlicerWeb orcaslicer_webgui_assets)
 
 install(TARGETS OrcaSlicerWeb RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 install(DIRECTORY docroot/ DESTINATION share/orcaslicer-web/docroot)
+install(FILES wt_config.xml DESTINATION share/orcaslicer-web)
 get_filename_component(_webgui_fonts_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../resources/fonts" ABSOLUTE)
 if (EXISTS "${_webgui_fonts_dir}")
     install(DIRECTORY "${_webgui_fonts_dir}/" DESTINATION share/orcaslicer-web/fonts)

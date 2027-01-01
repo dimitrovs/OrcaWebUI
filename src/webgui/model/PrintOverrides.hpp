@@ -287,6 +287,7 @@ inline constexpr const char* supported_print_override_keys[]{
     "layer_change_gcode",
     "process_change_extrusion_role_gcode",
     "change_extrusion_role_gcode",
+    "filament_colour",
 };
 
 // Portable print overrides that OrcaSlicer stores per filament in a resolved
@@ -305,6 +306,7 @@ inline constexpr const char* supported_filament_override_keys[]{
     "fan_cooling_layer_time",
     "fan_max_speed",
     "fan_min_speed",
+    "filament_colour",
     "filament_flow_ratio",
     "filament_max_volumetric_speed",
     "full_fan_speed_layer",
@@ -618,6 +620,7 @@ struct PrintOverrideInput
     std::string layer_change_gcode;
     std::string process_change_extrusion_role_gcode;
     std::string change_extrusion_role_gcode;
+    std::string filament_colour;
 };
 
 struct ParsedPrintOverrides

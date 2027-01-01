@@ -637,9 +637,9 @@ bool PrinterHostJob::start(Work work, CompleteCallback complete)
         } catch (...) {
             result.message = "The printer host request failed.";
         }
+        m_running.store(false, std::memory_order_release);
         if (complete)
             complete(std::move(result));
-        m_running.store(false, std::memory_order_release);
     });
     return true;
 }
@@ -689,9 +689,9 @@ bool FlashforgePrepareJob::start(const PrinterHostRequest& request, ProfileSelec
         } else {
             result = prepare_flashforge_host(request, profiles, used_filaments);
         }
+        m_running.store(false, std::memory_order_release);
         if (complete)
             complete(std::move(result));
-        m_running.store(false, std::memory_order_release);
     });
     return true;
 }
@@ -738,9 +738,9 @@ bool FlashforgeDiscoveryJob::start(CompleteCallback complete)
         } else {
             result = discover_flashforge_hosts();
         }
+        m_running.store(false, std::memory_order_release);
         if (complete)
             complete(std::move(result));
-        m_running.store(false, std::memory_order_release);
     });
     return true;
 }
@@ -822,9 +822,9 @@ bool FlashforgeControlJob::start(Work work, CompleteCallback complete)
                 result.message = "The Flashforge printer request failed.";
             }
         }
+        m_running.store(false, std::memory_order_release);
         if (complete)
             complete(std::move(result));
-        m_running.store(false, std::memory_order_release);
     });
     return true;
 }

@@ -281,8 +281,23 @@ void ModelViewport::initializeGL()
     bindBuffer(ARRAY_BUFFER, m_vertex_buffer);
     bufferDatafv(ARRAY_BUFFER, m_data->vertices.begin(), m_data->vertices.end(), STATIC_DRAW, true);
     m_measurement_buffer = createBuffer();
+    if (!m_measurement_vertices.empty()) {
+        bindBuffer(ARRAY_BUFFER, m_measurement_buffer);
+        bufferDatafv(ARRAY_BUFFER, m_measurement_vertices.begin(), m_measurement_vertices.end(), DYNAMIC_DRAW, true);
+    }
+    m_measurement_dirty = false;
     m_brim_ear_buffer = createBuffer();
+    if (!m_brim_ear_vertices.empty()) {
+        bindBuffer(ARRAY_BUFFER, m_brim_ear_buffer);
+        bufferDatafv(ARRAY_BUFFER, m_brim_ear_vertices.begin(), m_brim_ear_vertices.end(), DYNAMIC_DRAW, true);
+    }
+    m_brim_ear_dirty = false;
     m_section_buffer = createBuffer();
+    if (!m_section_vertices.empty()) {
+        bindBuffer(ARRAY_BUFFER, m_section_buffer);
+        bufferDatafv(ARRAY_BUFFER, m_section_vertices.begin(), m_section_vertices.end(), DYNAMIC_DRAW, true);
+    }
+    m_section_dirty = false;
 
     clearColor(0.043, 0.067, 0.090, 1.0);
     clearDepth(1);
@@ -302,6 +317,28 @@ void ModelViewport::updateGL()
     if (m_handler_dirty) {
         install_mouse_handler();
         m_handler_dirty = false;
+    }
+    if (m_measurement_dirty) {
+        if (!m_measurement_vertices.empty()) {
+            bindBuffer(ARRAY_BUFFER, m_measurement_buffer);
+            bufferDatafv(ARRAY_BUFFER, m_measurement_vertices.begin(), m_measurement_vertices.end(), DYNAMIC_DRAW,
+                         true);
+        }
+        m_measurement_dirty = false;
+    }
+    if (m_brim_ear_dirty) {
+        if (!m_brim_ear_vertices.empty()) {
+            bindBuffer(ARRAY_BUFFER, m_brim_ear_buffer);
+            bufferDatafv(ARRAY_BUFFER, m_brim_ear_vertices.begin(), m_brim_ear_vertices.end(), DYNAMIC_DRAW, true);
+        }
+        m_brim_ear_dirty = false;
+    }
+    if (m_section_dirty) {
+        if (!m_section_vertices.empty()) {
+            bindBuffer(ARRAY_BUFFER, m_section_buffer);
+            bufferDatafv(ARRAY_BUFFER, m_section_vertices.begin(), m_section_vertices.end(), DYNAMIC_DRAW, true);
+        }
+        m_section_dirty = false;
     }
 }
 
@@ -418,8 +455,9 @@ void ModelViewport::set_measurement_points(const std::vector<std::array<double, 
         return;
     m_measurement_points = points;
     rebuild_measurement_vertices();
+    m_measurement_dirty = true;
     if (m_camera_matrix.initialized())
-        repaintGL(Wt::GLClientSideRenderer::PAINT_GL);
+        repaintGL(Wt::GLClientSideRenderer::UPDATE_GL | Wt::GLClientSideRenderer::PAINT_GL);
 }
 
 void ModelViewport::set_brim_ear_points(const std::vector<std::array<double, 3>>& points)
@@ -428,8 +466,9 @@ void ModelViewport::set_brim_ear_points(const std::vector<std::array<double, 3>>
         return;
     m_brim_ear_points = points;
     rebuild_brim_ear_vertices();
+    m_brim_ear_dirty = true;
     if (m_camera_matrix.initialized())
-        repaintGL(Wt::GLClientSideRenderer::PAINT_GL);
+        repaintGL(Wt::GLClientSideRenderer::UPDATE_GL | Wt::GLClientSideRenderer::PAINT_GL);
 }
 
 void ModelViewport::set_section_view(bool enabled, double height)
@@ -441,8 +480,9 @@ void ModelViewport::set_section_view(bool enabled, double height)
     m_section_enabled = enabled;
     m_section_height = height;
     rebuild_section_vertices();
+    m_section_dirty = true;
     if (m_camera_matrix.initialized())
-        repaintGL(Wt::GLClientSideRenderer::PAINT_GL);
+        repaintGL(Wt::GLClientSideRenderer::UPDATE_GL | Wt::GLClientSideRenderer::PAINT_GL);
 }
 
 void ModelViewport::rebuild_measurement_vertices()
@@ -961,8 +1001,6 @@ void ModelViewport::paintGL()
         uniform1f(m_unlit, 1.0);
         disable(DEPTH_TEST);
         bindBuffer(ARRAY_BUFFER, m_measurement_buffer);
-        bufferDatafv(ARRAY_BUFFER, m_measurement_vertices.begin(), m_measurement_vertices.end(), DYNAMIC_DRAW,
-                     true);
         vertexAttribPointer(m_position_attribute, 3, FLOAT, false, 6 * sizeof(float), 0);
         vertexAttribPointer(m_normal_attribute, 3, FLOAT, false, 6 * sizeof(float), 3 * sizeof(float));
         drawArrays(LINES, 0, static_cast<unsigned>(m_measurement_vertices.size() / 6));
@@ -975,7 +1013,6 @@ void ModelViewport::paintGL()
         uniform1f(m_unlit, 1.0);
         disable(DEPTH_TEST);
         bindBuffer(ARRAY_BUFFER, m_brim_ear_buffer);
-        bufferDatafv(ARRAY_BUFFER, m_brim_ear_vertices.begin(), m_brim_ear_vertices.end(), DYNAMIC_DRAW, true);
         vertexAttribPointer(m_position_attribute, 3, FLOAT, false, 6 * sizeof(float), 0);
         vertexAttribPointer(m_normal_attribute, 3, FLOAT, false, 6 * sizeof(float), 3 * sizeof(float));
         drawArrays(LINES, 0, static_cast<unsigned>(m_brim_ear_vertices.size() / 6));
@@ -988,7 +1025,6 @@ void ModelViewport::paintGL()
         uniform1f(m_unlit, 1.0);
         disable(DEPTH_TEST);
         bindBuffer(ARRAY_BUFFER, m_section_buffer);
-        bufferDatafv(ARRAY_BUFFER, m_section_vertices.begin(), m_section_vertices.end(), DYNAMIC_DRAW, true);
         vertexAttribPointer(m_position_attribute, 3, FLOAT, false, 6 * sizeof(float), 0);
         vertexAttribPointer(m_normal_attribute, 3, FLOAT, false, 6 * sizeof(float), 3 * sizeof(float));
         drawArrays(LINES, 0, static_cast<unsigned>(m_section_vertices.size() / 6));

@@ -438,8 +438,12 @@ endif()
 include(FFMPEG/FFMPEG.cmake)
 include(Assimp/Assimp.cmake)
 
-include(DataChannel/DataChannel.cmake)
-set(DATACHANNEL_PKG dep_DataChannel)
+option(DEP_DATACHANNEL "Build libdatachannel" ON)
+set(DATACHANNEL_PKG "")
+if (DEP_DATACHANNEL)
+    include(DataChannel/DataChannel.cmake)
+    set(DATACHANNEL_PKG dep_DataChannel)
+endif()
 
 include(AsyncMqtt/AsyncMqtt.cmake)
 
@@ -458,11 +462,17 @@ if (NOT JPEG_FOUND)
     set(JPEG_PKG dep_JPEG)
 endif()
 
+option(DEP_WXWIDGETS "Build wxWidgets and wxInspector" ON)
+
 # flatpak builds wxwidgets separately, so it is not included in the deps target
 set(WXWIDGETS_PKG "")
-include(wxWidgets/wxWidgets.cmake)
-if (NOT FLATPAK)
-    set(WXWIDGETS_PKG "dep_wxWidgets")
+set(WXINSPECTOR_PKG "")
+if (DEP_WXWIDGETS)
+    include(wxWidgets/wxWidgets.cmake)
+    if (NOT FLATPAK)
+        set(WXWIDGETS_PKG "dep_wxWidgets")
+    endif()
+    set(WXINSPECTOR_PKG "dep_wxInspector")
 endif()
 
 execute_process(
@@ -482,7 +492,9 @@ endif ()
 include(OCCT/OCCT.cmake)
 include(OpenCV/OpenCV.cmake)
 include(python3/python3.cmake)
-include(wxInspector/wxInspector.cmake)
+if (DEP_WXWIDGETS)
+    include(wxInspector/wxInspector.cmake)
+endif()
 
 set(_dep_list
     dep_Boost
@@ -505,7 +517,7 @@ set(_dep_list
     ${EXPAT_PKG}
     dep_libnoise
     dep_python3
-    dep_wxInspector
+    ${WXINSPECTOR_PKG}
     dep_FFMPEG
     dep_Assimp
     ${DATACHANNEL_PKG}

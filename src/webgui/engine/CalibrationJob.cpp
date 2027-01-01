@@ -40,9 +40,9 @@ bool CalibrationJob::start(CalibrationRequest request, ProgressCallback progress
         } catch (...) {
             result.error = "The calibration test could not be generated.";
         }
+        m_running.store(false, std::memory_order_release);
         if (complete)
             complete(std::move(result));
-        m_running.store(false, std::memory_order_release);
     });
     return true;
 }

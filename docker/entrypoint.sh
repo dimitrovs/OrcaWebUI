@@ -24,7 +24,9 @@ if [[ $(id -u) -eq 0 ]]; then
     fi
 
     mkdir -p \
-        /config/orcaslicer-web/backups \
+        "${ORCA_WEB_DATA_DIR:-/config/orcaslicer-web}" \
+        "${ORCA_WEB_DATA_DIR:-/config/orcaslicer-web}/mcp" \
+        "${ORCA_WEB_BACKUP_DIR:-/config/orcaslicer-web/backups}" \
         /config/ssl \
         /config/nginx/client_temp \
         /config/nginx/proxy_temp \
@@ -32,11 +34,18 @@ if [[ $(id -u) -eq 0 ]]; then
         /config/nginx/uwsgi_temp \
         /config/nginx/scgi_temp
     chown -R "${puid}:${pgid}" /config
+    if [[ "${ORCA_WEB_DATA_DIR:-/config/orcaslicer-web}" != /config* ]]; then
+        chown -R "${puid}:${pgid}" "${ORCA_WEB_DATA_DIR}"
+    fi
+    if [[ "${ORCA_WEB_BACKUP_DIR:-/config/orcaslicer-web/backups}" != /config* ]]; then
+        chown -R "${puid}:${pgid}" "${ORCA_WEB_BACKUP_DIR}"
+    fi
 fi
 
 umask "${UMASK:-022}"
 mkdir -p \
     "${ORCA_WEB_DATA_DIR:-/config/orcaslicer-web}" \
+    "${ORCA_WEB_DATA_DIR:-/config/orcaslicer-web}/mcp" \
     "${ORCA_WEB_BACKUP_DIR:-/config/orcaslicer-web/backups}" \
     /config/ssl \
     /config/nginx/client_temp \
@@ -96,10 +105,18 @@ fi
 /usr/sbin/nginx "${nginx_args[@]}" &
 nginx_pid=$!
 
+orca_args=(
+    --http-address=127.0.0.1
+    --http-port=8080
+    --threads="${ORCA_WEB_THREADS:-2}"
+)
+mcp_enabled="${ORCA_MCP_ENABLED:-1}"
+if [[ "${mcp_enabled}" != "0" && "${mcp_enabled}" != "false" && "${mcp_enabled}" != "FALSE" ]]; then
+    orca_args+=(--mcp --mcp-port="${ORCA_MCP_PORT:-13619}")
+fi
+
 as_puid /opt/orca-web/bin/OrcaSlicerWeb \
-    --http-address=127.0.0.1 \
-    --http-port=8080 \
-    --threads="${ORCA_WEB_THREADS:-2}" \
+    "${orca_args[@]}" \
     "$@" &
 orca_pid=$!
 

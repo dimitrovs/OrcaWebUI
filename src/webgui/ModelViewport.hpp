@@ -97,6 +97,9 @@ private:
     double                      m_section_height{0.0};
     bool                        m_camera_dirty{false};
     bool                        m_handler_dirty{false};
+    bool                        m_measurement_dirty{false};
+    bool                        m_brim_ear_dirty{false};
+    bool                        m_section_dirty{false};
     Wt::JSignal<std::string, int, int, int> m_pick_signal;
     Wt::JSignal<std::string, double, double> m_move_signal;
     Wt::JSignal<std::string, double> m_rotate_signal;

@@ -4297,3 +4297,37 @@ TEST_CASE("Named override sets can be saved, applied, replaced, and removed", "[
     controlled += "suffix  ";
     CHECK(settings.save_set(std::move(controlled)) == "Imported name suffix");
 }
+
+TEST_CASE("filament_colour override validates and normalizes hex colors", "[WebGUI]")
+{
+    orca::web::PrintOverrideInput valid_lower;
+    valid_lower.filament_colour = "  #a1b2c3  ";
+    const auto parsed_lower = orca::web::parse_print_overrides(valid_lower);
+    REQUIRE(parsed_lower.ok);
+    CHECK(parsed_lower.values.at("filament_colour") == "#A1B2C3");
+
+    orca::web::PrintOverrideInput valid_bare;
+    valid_bare.filament_colour = "00ff88";
+    const auto parsed_bare = orca::web::parse_print_overrides(valid_bare);
+    REQUIRE(parsed_bare.ok);
+    CHECK(parsed_bare.values.at("filament_colour") == "#00FF88");
+
+    orca::web::PrintOverrideInput invalid_short;
+    invalid_short.filament_colour = "#FFF";
+    CHECK_FALSE(orca::web::parse_print_overrides(invalid_short).ok);
+
+    orca::web::PrintOverrideInput invalid_chars;
+    invalid_chars.filament_colour = "#GGGGGG";
+    CHECK_FALSE(orca::web::parse_print_overrides(invalid_chars).ok);
+}
+
+TEST_CASE("Flashforge endpoint normalization accepts bare IP addresses", "[WebGUI]")
+{
+    const auto bare = orca::web::normalize_printer_endpoint("192.168.1.50", orca::web::PrinterHostType::flashforge);
+    REQUIRE(bare.valid);
+    CHECK(bare.endpoint == "http://192.168.1.50");
+
+    const auto with_scheme = orca::web::normalize_printer_endpoint("http://192.168.1.50/", orca::web::PrinterHostType::flashforge);
+    REQUIRE(with_scheme.valid);
+    CHECK(with_scheme.endpoint == "http://192.168.1.50");
+}

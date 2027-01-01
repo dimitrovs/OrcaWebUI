@@ -592,6 +592,7 @@ struct FilamentSlotFieldDefinition
 };
 
 constexpr FilamentSlotFieldDefinition filament_slot_fields[]{
+    {"filament_colour", "Filament color (#RRGGBB)", "Appearance"},
     {"nozzle_temperature", "Nozzle temperature", "Temperature"},
     {"nozzle_temperature_initial_layer", "First-layer nozzle temperature", "Temperature"},
     {"supertack_plate_temp", "Supertack plate temperature", "Temperature"},
@@ -1419,10 +1420,13 @@ void PreparePanel::create_plate_bar(Wt::WContainerWidget* parent)
     };
     add_setting("Bed type", "Build plate bed type", m_plate_bed_combo, plate_bed_labels,
                 std::size(plate_bed_labels));
+    m_plate_bed_combo->changed().connect([this]() { apply_active_plate_settings(); });
     add_setting("Print sequence", "Build plate print sequence", m_plate_sequence_combo,
                 plate_sequence_labels, std::size(plate_sequence_labels));
+    m_plate_sequence_combo->changed().connect([this]() { apply_active_plate_settings(); });
     add_setting("Spiral vase", "Build plate spiral vase mode", m_plate_spiral_combo,
                 plate_spiral_labels, std::size(plate_spiral_labels));
+    m_plate_spiral_combo->changed().connect([this]() { apply_active_plate_settings(); });
 
     auto add_text_setting = [&](const char* label, const char* placeholder, const char* aria,
                                 Wt::WLineEdit*& input) {
@@ -1942,7 +1946,9 @@ void PreparePanel::create_settings_area(Wt::WContainerWidget* parent)
 
     auto* filament = add_container(*column, "panel-card compact-card");
     add_text(*filament, "Filaments", "eyebrow");
-    add_text(*filament, "FILAMENT 1", "filament-slot-label");
+    auto* primary_header = add_container(*filament, "filament-slot-header");
+    add_text(*primary_header, "FILAMENT 1", "filament-slot-label");
+    m_filament_primary_color_badge = add_container(*primary_header, "filament-color-badge");
     auto* filament_combo = m_filament_combo = filament->addNew<Wt::WComboBox>();
     filament_combo->addStyleClass("profile-combo");
     auto* primary_extruder = add_container(*filament, "filament-slot-row filament-primary-row");
@@ -3422,7 +3428,7 @@ void PreparePanel::create_settings_area(Wt::WContainerWidget* parent)
     });
 
     vendor_combo->activated().connect([this, process_combo, filament_combo, vendor_combo, vendors,
-                                       process_names, process_profiles, clear_override_fields](int index) {
+                                       printer_profiles, process_names, process_profiles, clear_override_fields](int index) {
         const ProfileCatalog& next_catalog = load_profile_catalog(vendors.at(index));
         if (!next_catalog.available()) {
             m_notify(next_catalog.error.empty() ? "No compatible FFF profiles were found for this vendor."
@@ -3431,35 +3437,50 @@ void PreparePanel::create_settings_area(Wt::WContainerWidget* parent)
             return;
         }
         ProfileSelection next = default_profile_selection(next_catalog);
-        const PrinterProfiles& printer = next_catalog.printers.front();
-        std::vector<std::string> printer_names;
+        const PrinterProfiles& printer = printer_profiles(next_catalog, next.printer);
+        std::vector<std::string> next_printer_names;
         for (const auto& profile : next_catalog.printers)
-            printer_names.push_back(profile.name);
-        fill_combo(*m_printer_combo, printer_names, next.printer);
+            next_printer_names.push_back(profile.name);
+        fill_combo(*m_printer_combo, next_printer_names, next.printer);
         const ProcessProfiles& process = process_profiles(printer, next.process);
         fill_combo(*process_combo, process_names(printer), next.process);
         fill_combo(*filament_combo, process.filaments, next.filament);
         m_settings.commit(next);
         if (m_persist_profile)
             m_persist_profile(next);
+        refresh_filament_controls();
         update_settings_history_buttons();
         clear_override_fields();
         start_model_preview();
     });
 
-    printer_combo->activated().connect([this, process_combo, filament_combo, vendor_combo, printer_names,
-                                        printer_profiles, process_names, process_profiles,
-                                        clear_override_fields](int index) {
+    printer_combo->activated().connect([this, printer_combo, process_combo, filament_combo, vendor_combo,
+                                        printer_profiles, process_names,
+                                        clear_override_fields](int) {
         const ProfileCatalog& current = load_profile_catalog(vendor_combo->currentText().toUTF8());
-        const PrinterProfiles& profile = printer_profiles(current, printer_names.at(index));
-        const ProcessProfiles& process = profile.processes.front();
-        fill_combo(*process_combo, process_names(profile), process.name);
-        fill_combo(*filament_combo, process.filaments, process.filaments.front());
-        ProfileSelection next{profile.name, process.name, process.filaments.front(), current.vendor,
+        if (!current.available())
+            return;
+        const std::string selected_name = printer_combo->currentText().toUTF8();
+        const PrinterProfiles& profile = printer_profiles(current, selected_name);
+        if (profile.processes.empty())
+            return;
+        const ProcessProfiles* process = &profile.processes.front();
+        for (const ProcessProfiles& candidate : profile.processes) {
+            if (candidate.name.find("0.20mm Standard") != std::string::npos) {
+                process = &candidate;
+                break;
+            }
+        }
+        if (process->filaments.empty())
+            return;
+        fill_combo(*process_combo, process_names(profile), process->name);
+        fill_combo(*filament_combo, process->filaments, process->filaments.front());
+        ProfileSelection next{profile.name, process->name, process->filaments.front(), current.vendor,
                               {}, {}, {}, {}, {}};
         m_settings.commit(next);
         if (m_persist_profile)
             m_persist_profile(next);
+        refresh_filament_controls();
         update_settings_history_buttons();
         clear_override_fields();
         start_model_preview();
@@ -3467,15 +3488,23 @@ void PreparePanel::create_settings_area(Wt::WContainerWidget* parent)
     process_combo->activated().connect([this, vendor_combo, printer_combo, process_combo, filament_combo,
                                        printer_profiles, process_profiles, clear_override_fields](int) {
         const ProfileCatalog& current = load_profile_catalog(vendor_combo->currentText().toUTF8());
+        if (!current.available())
+            return;
         const std::string printer = printer_combo->currentText().toUTF8();
         const std::string process = process_combo->currentText().toUTF8();
-        const ProcessProfiles& filament_profile = process_profiles(printer_profiles(current, printer), process);
+        const PrinterProfiles& selected_printer = printer_profiles(current, printer);
+        if (selected_printer.processes.empty())
+            return;
+        const ProcessProfiles& filament_profile = process_profiles(selected_printer, process);
+        if (filament_profile.filaments.empty())
+            return;
         fill_combo(*filament_combo, filament_profile.filaments, filament_profile.filaments.front());
         ProfileSelection next{printer, process, filament_profile.filaments.front(), current.vendor,
                               {}, {}, {}, {}, {}};
         m_settings.commit(next);
         if (m_persist_profile)
             m_persist_profile(next);
+        refresh_filament_controls();
         update_settings_history_buttons();
         clear_override_fields();
     });
@@ -3610,10 +3639,35 @@ void PreparePanel::refresh_filament_controls()
                std::to_string(filament_map.empty() ? 1U : filament_map.front()));
     m_filament_extruder_combo->setEnabled(extruder_count > 1);
 
+    const auto render_color_badge = [&](Wt::WContainerWidget& host, std::size_t slot_index) {
+        host.clear();
+        std::string hex;
+        if (slot_index < selection.filament_overrides.size()) {
+            const auto found = selection.filament_overrides[slot_index].find("filament_colour");
+            if (found != selection.filament_overrides[slot_index].end())
+                hex = found->second;
+        }
+        if (hex.empty()) {
+            const auto shared = selection.overrides.find("filament_colour");
+            if (shared != selection.overrides.end())
+                hex = shared->second;
+        }
+        if (hex.empty())
+            return;
+        auto* swatch = add_container(host, "filament-color-swatch");
+        swatch->setAttributeValue("style", "background-color:" + hex + ";");
+        add_text(host, hex, "filament-color-code");
+    };
+    if (m_filament_primary_color_badge)
+        render_color_badge(*m_filament_primary_color_badge, 0);
+
     m_filament_slots_host->clear();
     for (std::size_t index = 0; index < selection.additional_filaments.size(); ++index) {
         auto* row = add_container(*m_filament_slots_host, "filament-slot-row");
-        add_text(*row, "FILAMENT " + std::to_string(index + 2), "filament-slot-label");
+        auto* header = add_container(*row, "filament-slot-header");
+        add_text(*header, "FILAMENT " + std::to_string(index + 2), "filament-slot-label");
+        auto* badge = add_container(*header, "filament-color-badge");
+        render_color_badge(*badge, index + 1);
         auto* filament_combo = row->addNew<Wt::WComboBox>();
         filament_combo->addStyleClass("profile-combo filament-slot-combo");
         fill_combo(*filament_combo, process->filaments, selection.additional_filaments[index]);
@@ -10056,7 +10110,8 @@ bool printer_host_has_direct_job_control(const PrinterConnection& connection)
 DevicePanel::DevicePanel(SessionStore& store, ProjectSettings& project_settings,
                          PrinterConnectionSettings& settings, SessionOutputSettings& output,
                          Wt::Http::Client& client, SessionUpdates& session_updates,
-                         std::function<void()> persist_connection)
+                         std::function<void()> persist_connection,
+                         std::function<void(const ProfileSelection&)> persist_profile)
     : m_settings(settings),
       m_project_settings(project_settings),
       m_output(output),
@@ -10064,6 +10119,7 @@ DevicePanel::DevicePanel(SessionStore& store, ProjectSettings& project_settings,
       m_client(client),
       m_updates(session_updates),
       m_persist_connection(std::move(persist_connection)),
+      m_persist_profile(std::move(persist_profile)),
       m_alive(std::make_shared<std::atomic_bool>(true))
 {
     addStyleClass("workspace workspace-device");
@@ -10117,6 +10173,10 @@ DevicePanel::DevicePanel(SessionStore& store, ProjectSettings& project_settings,
         if (m_flashforge_discovery_status)
             m_flashforge_discovery_status->setText(
                 "Discovery runs on the server's local network and does not contact any printer from the browser.");
+        if (m_flashforge_slots_host) {
+            m_flashforge_slots_host->clear();
+            m_flashforge_slots_host->setHidden(true);
+        }
         if (m_flashforge_mapping_host) {
             m_flashforge_mapping_host->clear();
             m_flashforge_mapping_host->setHidden(true);
@@ -10210,9 +10270,16 @@ DevicePanel::DevicePanel(SessionStore& store, ProjectSettings& project_settings,
     m_flashforge_status =
         add_text(*m_flashforge_options,
                  "Test the connection, then read the printer material configuration before uploading.", "muted-copy");
-    m_flashforge_refresh_button = m_flashforge_options->addNew<Wt::WPushButton>("Read printer materials");
+    auto* ff_actions = add_container(*m_flashforge_options, "device-flashforge-actions");
+    m_flashforge_refresh_button = ff_actions->addNew<Wt::WPushButton>("Read printer materials");
     m_flashforge_refresh_button->addStyleClass("button button-secondary device-flashforge-refresh");
     m_flashforge_refresh_button->clicked().connect([this]() { prepare_flashforge_upload(false); });
+    m_flashforge_sync_button = ff_actions->addNew<Wt::WPushButton>("Sync filaments to Prepare");
+    m_flashforge_sync_button->addStyleClass("button button-primary device-flashforge-sync");
+    m_flashforge_sync_button->disable();
+    m_flashforge_sync_button->clicked().connect([this]() { sync_flashforge_filaments_to_project(); });
+    m_flashforge_slots_host = add_container(*m_flashforge_options, "device-flashforge-slots");
+    m_flashforge_slots_host->setHidden(true);
     m_flashforge_mapping_host = add_container(*m_flashforge_options, "device-flashforge-mappings");
     m_flashforge_mapping_host->setHidden(true);
     const auto persist_flashforge_options = [this]() {
@@ -10446,6 +10513,12 @@ DevicePanel::DevicePanel(SessionStore& store, ProjectSettings& project_settings,
     });
     update_host_controls();
     update_print_actions();
+    if (saved.ready && saved.host == PrinterHostType::flashforge && !saved.serial_number.empty() &&
+        !saved.api_key.empty()) {
+        m_ready = true;
+        update_print_actions();
+        prepare_flashforge_upload(false);
+    }
 }
 
 DevicePanel::~DevicePanel()
@@ -10637,6 +10710,10 @@ void DevicePanel::finish_test_connection(PrinterHostResult result)
     show_status(true, std::string(printer_host_name(connection.host)) + " reachable",
                 result.message);
     set_busy(false);
+    if (connection.host == PrinterHostType::flashforge && !connection.serial_number.empty() &&
+        !connection.api_key.empty()) {
+        prepare_flashforge_upload(false);
+    }
 }
 
 void DevicePanel::prepare_flashforge_upload(bool for_upload)
@@ -10786,6 +10863,10 @@ void DevicePanel::select_flashforge_discovery(int index)
     m_flashforge_filaments.clear();
     m_flashforge_slots.clear();
     m_flashforge_assignments.clear();
+    if (m_flashforge_slots_host) {
+        m_flashforge_slots_host->clear();
+        m_flashforge_slots_host->setHidden(true);
+    }
     if (m_flashforge_mapping_host) {
         m_flashforge_mapping_host->clear();
         m_flashforge_mapping_host->setHidden(true);
@@ -10886,6 +10967,7 @@ void DevicePanel::finish_flashforge_operation(FlashforgeOperationResult result)
 
     if (operation == Request::refresh_status) {
         if (!result.status) {
+            set_busy(false);
             show_status(false, "Flashforge status unavailable", result.message);
             return;
         }
@@ -10949,8 +11031,13 @@ void DevicePanel::finish_flashforge_preparation(FlashforgePrepareResult result, 
             m_flashforge_flow->setHidden(true);
         if (m_flashforge_status)
             m_flashforge_status->setText(result.message);
+        if (m_flashforge_slots_host) {
+            m_flashforge_slots_host->clear();
+            m_flashforge_slots_host->setHidden(true);
+        }
         if (m_flashforge_mapping_host)
             m_flashforge_mapping_host->setHidden(true);
+        update_print_actions();
         show_status(false, "Flashforge materials unavailable", result.message);
         return;
     }
@@ -10993,15 +11080,215 @@ void DevicePanel::finish_flashforge_preparation(FlashforgePrepareResult result, 
             m_flashforge_mapping_host->setHidden(false);
     } else {
         m_flashforge_assignments.assign(result.filaments.size(), 0);
+        if (m_flashforge_slots_host) {
+            m_flashforge_slots_host->clear();
+            m_flashforge_slots_host->setHidden(true);
+        }
         if (m_flashforge_mapping_host) {
             m_flashforge_mapping_host->clear();
             m_flashforge_mapping_host->setHidden(true);
         }
     }
+    rebuild_flashforge_loaded_slots();
+    update_print_actions();
     if (m_flashforge_status)
         m_flashforge_status->setText(result.message);
     show_status(true, "Flashforge materials ready",
                 for_upload ? "Review the material mapping and click Upload and start again." : result.message);
+}
+
+void DevicePanel::rebuild_flashforge_loaded_slots()
+{
+    if (!m_flashforge_slots_host)
+        return;
+    m_flashforge_slots_host->clear();
+    if (!m_flashforge_prepared || m_flashforge_slots.empty()) {
+        m_flashforge_slots_host->setHidden(true);
+        return;
+    }
+    add_text(*m_flashforge_slots_host, "Loaded printer filaments (IFS)", "override-label");
+    std::vector<FlashforgeSlotInfo> ordered = m_flashforge_slots;
+    std::sort(ordered.begin(), ordered.end(),
+              [](const FlashforgeSlotInfo& left, const FlashforgeSlotInfo& right) {
+                  return left.slot_id < right.slot_id;
+              });
+    for (const FlashforgeSlotInfo& slot : ordered) {
+        auto* row = add_container(*m_flashforge_slots_host, "device-flashforge-slot-row");
+        std::string color = slot.material_color;
+        if (!color.empty() && color.front() != '#')
+            color.insert(color.begin(), '#');
+        const bool valid_color = color.size() == 7 && color.front() == '#' &&
+                                 std::all_of(color.begin() + 1, color.end(),
+                                             [](unsigned char c) { return std::isxdigit(c) != 0; });
+        auto* swatch = add_container(*row, "filament-color-swatch");
+        swatch->setAttributeValue("style", "background-color:" +
+                                               (slot.has_filament && valid_color ? color : std::string("#D1D5DB")) +
+                                               ";");
+        std::string label = "Slot " + std::to_string(slot.slot_id) + ": ";
+        if (!slot.has_filament) {
+            label += "Empty";
+        } else {
+            label += slot.material_name.empty() ? "Unknown" : slot.material_name;
+            if (valid_color)
+                label += " (" + color + ")";
+        }
+        add_text(*row, label, "device-flashforge-slot-label");
+    }
+    m_flashforge_slots_host->setHidden(false);
+}
+
+void DevicePanel::sync_flashforge_filaments_to_project()
+{
+    if (!m_flashforge_prepared || m_flashforge_slots.empty()) {
+        show_status(m_ready, "No Flashforge IFS slots loaded",
+                    "Read printer materials before syncing filaments to Prepare.");
+        return;
+    }
+    std::vector<FlashforgeSlotInfo> loaded;
+    for (const FlashforgeSlotInfo& slot : m_flashforge_slots) {
+        if (slot.has_filament)
+            loaded.push_back(slot);
+    }
+    if (loaded.empty()) {
+        show_status(m_ready, "No loaded IFS filaments", "Load at least one filament in the printer IFS to sync.");
+        return;
+    }
+    std::sort(loaded.begin(), loaded.end(),
+              [](const FlashforgeSlotInfo& left, const FlashforgeSlotInfo& right) {
+                  return left.slot_id < right.slot_id;
+              });
+    if (loaded.size() > max_filament_slots)
+        loaded.resize(max_filament_slots);
+
+    auto upper_copy = [](std::string text) {
+        for (char& ch : text)
+            ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        return text;
+    };
+
+    ProfileSelection selection = m_project_settings.snapshot();
+    if (selection.vendor != "Flashforge") {
+        const ProfileCatalog& ff_catalog = load_profile_catalog("Flashforge");
+        if (ff_catalog.available()) {
+            selection = default_profile_selection(ff_catalog);
+            std::string discovered_name;
+            if (m_flashforge_discovered_combo) {
+                const int idx = m_flashforge_discovered_combo->currentIndex();
+                if (idx > 0 && static_cast<std::size_t>(idx) <= m_flashforge_discovered.size())
+                    discovered_name = upper_copy(m_flashforge_discovered[static_cast<std::size_t>(idx - 1)].name);
+            }
+            const PrinterProfiles* matched_printer = nullptr;
+            if (!discovered_name.empty()) {
+                for (const PrinterProfiles& candidate : ff_catalog.printers) {
+                    const std::string model_up = upper_copy(candidate.model);
+                    const std::string name_up = upper_copy(candidate.name);
+                    if ((!model_up.empty() && discovered_name.find(model_up) != std::string::npos) ||
+                        name_up.find(discovered_name) != std::string::npos) {
+                        matched_printer = &candidate;
+                        if (candidate.name.find("0.4 nozzle") != std::string::npos)
+                            break;
+                    }
+                }
+            }
+            if (matched_printer) {
+                selection.printer = matched_printer->name;
+                if (!matched_printer->processes.empty()) {
+                    selection.process = matched_printer->processes.front().name;
+                    for (const ProcessProfiles& proc : matched_printer->processes) {
+                        if (proc.name.find("0.20mm Standard") != std::string::npos) {
+                            selection.process = proc.name;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const ProfileCatalog& catalog = load_profile_catalog(selection.vendor);
+    if (!catalog.available()) {
+        show_status(m_ready, "Profile catalog unavailable", "Cannot sync filaments without the profile catalog.");
+        return;
+    }
+    const auto printer_it = std::find_if(catalog.printers.begin(), catalog.printers.end(),
+                                         [&](const PrinterProfiles& p) { return p.name == selection.printer; });
+    const PrinterProfiles& printer =
+        printer_it == catalog.printers.end() ? catalog.printers.front() : *printer_it;
+    selection.printer = printer.name;
+    if (printer.processes.empty()) {
+        show_status(m_ready, "No compatible processes", "The selected printer has no compatible processes.");
+        return;
+    }
+    const auto process_it = std::find_if(printer.processes.begin(), printer.processes.end(),
+                                         [&](const ProcessProfiles& p) { return p.name == selection.process; });
+    const ProcessProfiles& process =
+        process_it == printer.processes.end() ? printer.processes.front() : *process_it;
+    selection.process = process.name;
+    if (process.filaments.empty()) {
+        show_status(m_ready, "No compatible filaments", "The selected printer/process has no compatible filaments.");
+        return;
+    }
+
+    auto match_filament_profile = [&](const std::string& material) -> std::string {
+        const std::string mat = upper_copy(material);
+        if (!mat.empty()) {
+            const std::string generic_pref = "GENERIC " + mat + " @";
+            for (const std::string& name : process.filaments) {
+                const std::string up = upper_copy(name);
+                if (up.rfind(generic_pref, 0) == 0)
+                    return name;
+            }
+            for (const std::string& name : process.filaments) {
+                const std::string up = upper_copy(name);
+                if (up.find("GENERIC " + mat) != std::string::npos)
+                    return name;
+            }
+            for (const std::string& name : process.filaments) {
+                const std::string up = upper_copy(name);
+                if (up.find(mat) != std::string::npos)
+                    return name;
+            }
+        }
+        return process.filaments.front();
+    };
+
+    const std::uint32_t extruder_count = std::max<std::uint32_t>(printer.extruder_count, 1);
+    selection.additional_filaments.clear();
+    selection.filament_map.clear();
+    selection.filament_overrides.clear();
+    selection.filament_overrides.resize(loaded.size());
+
+    for (std::size_t index = 0; index < loaded.size(); ++index) {
+        const std::string matched = match_filament_profile(loaded[index].material_name);
+        if (index == 0)
+            selection.filament = matched;
+        else
+            selection.additional_filaments.push_back(matched);
+        const std::uint32_t extruder =
+            std::min<std::uint32_t>(static_cast<std::uint32_t>(index + 1), extruder_count);
+        selection.filament_map.push_back(extruder);
+
+        std::string color = loaded[index].material_color;
+        if (!color.empty() && color.front() != '#')
+            color.insert(color.begin(), '#');
+        const bool valid_color = color.size() == 7 && color.front() == '#' &&
+                                 std::all_of(color.begin() + 1, color.end(),
+                                             [](unsigned char c) { return std::isxdigit(c) != 0; });
+        if (valid_color)
+            selection.filament_overrides[index]["filament_colour"] = upper_copy(color);
+    }
+    const bool any_override = std::any_of(selection.filament_overrides.begin(), selection.filament_overrides.end(),
+                                          [](const PrintOverrides& map) { return !map.empty(); });
+    if (!any_override)
+        selection.filament_overrides.clear();
+
+    m_project_settings.commit(selection);
+    if (m_persist_profile)
+        m_persist_profile(selection);
+    rebuild_flashforge_mappings();
+    show_status(true, "Synced filaments to Prepare",
+                "Loaded " + std::to_string(loaded.size()) + " filament" + (loaded.size() == 1 ? "" : "s") +
+                    " from the Flashforge IFS into " + selection.printer + ".");
 }
 
 void DevicePanel::rebuild_flashforge_mappings()
@@ -12046,7 +12333,8 @@ void DevicePanel::set_busy(bool busy)
                                        m_cancel_button,
                                        m_refresh_queue_button, m_start_queue_button, m_remove_queue_button,
                                        m_refresh_history_button, m_discover_webcam_button, m_refresh_webcam_button,
-                                       m_flashforge_refresh_button, m_flashforge_discover_button}) {
+                                       m_flashforge_refresh_button, m_flashforge_sync_button,
+                                       m_flashforge_discover_button}) {
             if (button)
                 button->disable();
         }
@@ -12087,6 +12375,15 @@ void DevicePanel::update_print_actions()
             m_flashforge_refresh_button->enable();
         else
             m_flashforge_refresh_button->disable();
+    }
+    if (m_flashforge_sync_button) {
+        const bool has_loaded_slot = std::any_of(
+            m_flashforge_slots.begin(), m_flashforge_slots.end(),
+            [](const FlashforgeSlotInfo& slot) { return slot.has_filament; });
+        if (m_ready && host_type == PrinterHostType::flashforge && m_flashforge_prepared && has_loaded_slot)
+            m_flashforge_sync_button->enable();
+        else
+            m_flashforge_sync_button->disable();
     }
 
     if (m_ready && moonraker)
