@@ -148,6 +148,8 @@ private:
     std::function<void(bool)>                m_complete;
     NoticeCallback                           m_notify;
     std::size_t                              m_page{0};
+    std::string                              m_filament_filter;
+    std::string                              m_filament_material;
 };
 
 // These panels are the Wt counterparts of the native Prepare, Preview,

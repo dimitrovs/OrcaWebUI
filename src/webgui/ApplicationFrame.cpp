@@ -1,5 +1,6 @@
 #include "ApplicationFrame.hpp"
 #include "mcp/WebSessionRegistry.hpp"
+#include "model/ServerConfig.hpp"
 
 #include "model/CookieCodec.hpp"
 #include "model/Localization.hpp"
@@ -436,6 +437,8 @@ void ApplicationFrame::show_shortcut_help()
 
 bool ApplicationFrame::setup_wizard_completed() const
 {
+    if (load_shared_server_config().setup_completed)
+        return true;
     auto* application = Wt::WApplication::instance();
     if (!application)
         return true;
@@ -445,6 +448,7 @@ bool ApplicationFrame::setup_wizard_completed() const
 
 void ApplicationFrame::mark_setup_wizard_completed()
 {
+    save_shared_setup_completed(true);
     auto* application = Wt::WApplication::instance();
     if (!application)
         return;
@@ -1694,10 +1698,14 @@ void ApplicationFrame::cancel_calibration()
 
 void ApplicationFrame::load_connection_preferences()
 {
+    const SharedServerConfig shared = load_shared_server_config();
+    PrinterConnection connection = shared.has_printer_connection ? shared.printer_connection
+                                                                 : m_printer_connection.snapshot();
     auto* application = Wt::WApplication::instance();
-    if (!application)
+    if (!application) {
+        m_printer_connection.set(std::move(connection));
         return;
-    PrinterConnection connection = m_printer_connection.snapshot();
+    }
     const auto load_bool = [&](const char* name, bool& target) {
         if (const std::string* value = application->environment().getCookie(name); value && *value == "1")
             target = true;
@@ -1721,10 +1729,12 @@ void ApplicationFrame::load_connection_preferences()
     load_bool("orca_flashforge_timelapse", connection.flashforge_time_lapse_video);
     load_bool("orca_flashforge_ifs", connection.flashforge_use_material_station);
     load_bool("orca_flashforge_flow", connection.flashforge_flow_calibration);
-    if (const std::string* host = application->environment().getCookie("orca_printer_host")) {
-        PrinterHostType saved_host = PrinterHostType::moonraker;
-        if (parse_printer_host_cookie(*host, saved_host))
-            connection.host = saved_host;
+    if (!shared.has_printer_connection) {
+        if (const std::string* host = application->environment().getCookie("orca_printer_host")) {
+            PrinterHostType saved_host = PrinterHostType::moonraker;
+            if (parse_printer_host_cookie(*host, saved_host))
+                connection.host = saved_host;
+        }
     }
     m_printer_connection.set(std::move(connection));
     WebPreferencesState preferences = m_web_preferences.snapshot();
@@ -1746,6 +1756,10 @@ void ApplicationFrame::load_connection_preferences()
 
 void ApplicationFrame::load_project_profiles()
 {
+    const SharedServerConfig shared = load_shared_server_config();
+    if (shared.has_profile)
+        m_project_settings.set(shared.default_profile);
+
     auto* application = Wt::WApplication::instance();
     if (!application)
         return;
@@ -1832,6 +1846,7 @@ void ApplicationFrame::load_project_profiles()
 void ApplicationFrame::store_connection_preferences(const PrinterConnection& connection,
                                                     const WebPreferencesState& preferences)
 {
+    save_shared_printer_connection(connection);
     auto* application = Wt::WApplication::instance();
     if (!application)
         return;
@@ -1860,6 +1875,7 @@ void ApplicationFrame::store_connection_preferences(const PrinterConnection& con
 
 void ApplicationFrame::store_project_profiles(const ProfileSelection& profiles)
 {
+    save_shared_default_profile(profiles, false);
     auto* application = Wt::WApplication::instance();
     if (!application)
         return;

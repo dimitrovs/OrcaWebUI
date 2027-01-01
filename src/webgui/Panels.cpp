@@ -905,7 +905,9 @@ void SetupWizard::render()
 
     auto* heading = add_container(*this, "setup-wizard-heading");
     add_text(*heading, "Set up OrcaWebUI", "setup-wizard-title");
-    add_text(*heading, "Choose the printer, process and filaments used by this project. You can change them later in Prepare.",
+    add_text(*heading,
+             "Configure the shared default printer, process and filaments for this server. Each user still works on "
+             "their own independent models and projects.",
              "setup-wizard-subtitle");
 
     const std::vector<std::string> vendors = profile_vendors();
@@ -939,13 +941,15 @@ void SetupWizard::render()
     if (m_page == 0) {
         add_text(*body, "Welcome to OrcaWebUI", "setup-wizard-card-title");
         add_text(*body,
-                 "OrcaWebUI will be set up in a few steps. Select your printer family and nozzle first, then the "
-                 "process and compatible filaments.",
+                 "This one-time setup configures the default printer and filaments shared across sessions on this "
+                 "server. Once finished, new sessions skip this wizard automatically.",
                  "setup-wizard-copy");
         auto* list = add_container(*body, "setup-wizard-list");
-        add_text(*list, "1. Choose the printer vendor, model and process.", "setup-wizard-list-item");
-        add_text(*list, "2. Select one or more compatible filament profiles.", "setup-wizard-list-item");
-        add_text(*list, "3. Review the selection and apply it to this project.", "setup-wizard-list-item");
+        add_text(*list, "1. Choose your printer vendor, model and default process.", "setup-wizard-list-item");
+        add_text(*list, "2. Pick your default filament (and optional extra slots for AMS/IFS printers).",
+                 "setup-wizard-list-item");
+        add_text(*list, "3. Save as the shared server default (you can change it anytime in Prepare or Preferences).",
+                 "setup-wizard-list-item");
         next_label = "Get started";
         next = [this]() {
             m_page = 1;
@@ -1020,9 +1024,16 @@ void SetupWizard::render()
                 ProfileSelection updated;
                 updated.vendor = catalog.vendor;
                 updated.printer = found->name;
-                updated.process = found->processes.front().name;
-                if (!found->processes.front().filaments.empty())
-                    updated.filament = found->processes.front().filaments.front();
+                const ProcessProfiles* preferred = &found->processes.front();
+                for (const ProcessProfiles& candidate : found->processes) {
+                    if (candidate.name.find("0.20mm Standard") != std::string::npos) {
+                        preferred = &candidate;
+                        break;
+                    }
+                }
+                updated.process = preferred->name;
+                if (!preferred->filaments.empty())
+                    updated.filament = preferred->filaments.front();
                 m_selection = std::move(updated);
                 m_page = 1;
                 render();
@@ -1064,7 +1075,7 @@ void SetupWizard::render()
             };
         }
     } else if (m_page == 2) {
-        add_text(*body, "Filaments", "setup-wizard-card-title");
+        add_text(*body, "Default filaments", "setup-wizard-card-title");
         const ProfileCatalog& catalog = load_profile_catalog(m_selection.vendor);
         const auto printer = std::find_if(catalog.printers.begin(), catalog.printers.end(),
                                           [this](const PrinterProfiles& profile) { return profile.name == m_selection.printer; });
@@ -1078,60 +1089,137 @@ void SetupWizard::render()
             add_text(*body, "The selected printer and process do not expose compatible filament profiles.",
                      "setup-wizard-warning");
         } else {
-            const std::vector<std::string> selected = selected_filaments(m_selection);
+            add_text(*body,
+                     "Pick your default filament (Slot 1). If you have a multi-filament printer (AMS/IFS), you can "
+                     "optionally add extra slots below — or skip this and sync loaded spools later in Device.",
+                     "setup-wizard-copy");
+
+            auto lower_copy = [](std::string text) {
+                for (char& ch : text)
+                    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                return text;
+            };
+
+            auto* filter_row = add_container(*body, "setup-wizard-filter-row");
+            auto* pills = add_container(*filter_row, "setup-wizard-pills");
+            static constexpr const char* materials[] = {"All", "PLA", "PETG", "ABS", "ASA", "TPU"};
+            for (const char* mat : materials) {
+                const bool active = (std::string(mat) == "All" && m_filament_material.empty()) ||
+                                    m_filament_material == mat;
+                auto* pill = pills->addNew<Wt::WPushButton>(mat);
+                pill->addStyleClass(active ? "button button-primary button-small"
+                                           : "button button-quiet button-small");
+                pill->clicked().connect([this, material = std::string(mat)]() {
+                    m_filament_material = (material == "All") ? std::string{} : material;
+                    render();
+                });
+            }
+            auto* search = filter_row->addNew<Wt::WLineEdit>(m_filament_filter);
+            search->addStyleClass("transform-input setup-wizard-search");
+            search->setPlaceholderText("Search filaments (e.g. Generic PLA, PETG)...");
+            search->changed().connect([this, search]() {
+                m_filament_filter = search->text().toUTF8();
+                render();
+            });
+            search->enterPressed().connect([this, search]() {
+                m_filament_filter = search->text().toUTF8();
+                render();
+            });
+
+            const std::string mat_lc = lower_copy(m_filament_material);
+            const std::string query_lc = lower_copy(m_filament_filter);
+            std::vector<std::string> filtered;
+            for (const std::string& f : process->filaments) {
+                const std::string f_lc = lower_copy(f);
+                if (!mat_lc.empty() && f_lc.find(mat_lc) == std::string::npos)
+                    continue;
+                if (!query_lc.empty() && f_lc.find(query_lc) == std::string::npos)
+                    continue;
+                filtered.push_back(f);
+            }
+            if (filtered.empty())
+                filtered = process->filaments;
+
+            const std::string current_primary =
+                m_selection.filament.empty() ? process->filaments.front() : m_selection.filament;
+            std::vector<std::string> primary_options = filtered;
+            if (std::find(primary_options.begin(), primary_options.end(), current_primary) == primary_options.end())
+                primary_options.insert(primary_options.begin(), current_primary);
+
             auto* primary_field = add_container(*body, "setup-wizard-field");
-            add_text(*primary_field, "Primary filament", "transform-label");
+            add_text(*primary_field, "Slot 1 (Default filament)", "transform-label");
             auto* primary = primary_field->addNew<Wt::WComboBox>();
             primary->addStyleClass("profile-combo setup-wizard-primary-filament");
-            fill_combo(*primary, process->filaments,
-                       m_selection.filament.empty() ? process->filaments.front() : m_selection.filament);
+            fill_combo(*primary, primary_options, current_primary);
+            primary->changed().connect([this, primary]() {
+                m_selection.filament = primary->currentText().toUTF8();
+            });
 
-            add_text(*body, "Additional project filaments", "transform-label setup-wizard-list-label");
-            auto* filament_list = add_container(*body, "setup-wizard-filament-list");
-            std::vector<std::pair<std::string, Wt::WCheckBox*>> choices;
-            for (const std::string& filament : process->filaments) {
-                auto* choice = filament_list->addNew<Wt::WCheckBox>(filament);
-                choice->addStyleClass("setup-wizard-filament-choice");
-                choice->setChecked(std::find(selected.begin(), selected.end(), filament) != selected.end());
-                choices.emplace_back(filament, choice);
-            }
-            next_label = "Review";
-            next = [this, primary, choices = std::move(choices)]() {
-                ProfileSelection updated = m_selection;
-                updated.filament = primary->currentText().toUTF8();
-                updated.additional_filaments.clear();
-                std::size_t selected_count = 1;
-                for (const auto& [name, choice] : choices) {
-                    if (choice->isChecked() && name != updated.filament)
-                        ++selected_count;
+            add_text(*body, "Additional slots (optional, for AMS / IFS / multi-extruder)",
+                     "transform-label setup-wizard-list-label");
+            auto* slots_box = add_container(*body, "setup-wizard-slots-box");
+            if (m_selection.additional_filaments.empty()) {
+                add_text(*slots_box, "No extra slots configured. Click \"Add slot\" below if you use multiple spools.",
+                         "setup-wizard-copy");
+            } else {
+                for (std::size_t idx = 0; idx < m_selection.additional_filaments.size(); ++idx) {
+                    auto* row = add_container(*slots_box, "setup-wizard-slot-row");
+                    add_text(*row, "Slot " + std::to_string(idx + 2), "setup-wizard-slot-label");
+                    auto* combo = row->addNew<Wt::WComboBox>();
+                    combo->addStyleClass("profile-combo");
+                    std::vector<std::string> slot_options = filtered;
+                    const std::string& cur_slot = m_selection.additional_filaments[idx];
+                    if (std::find(slot_options.begin(), slot_options.end(), cur_slot) == slot_options.end())
+                        slot_options.insert(slot_options.begin(), cur_slot);
+                    fill_combo(*combo, slot_options, cur_slot);
+                    combo->changed().connect([this, combo, idx]() {
+                        if (idx < m_selection.additional_filaments.size())
+                            m_selection.additional_filaments[idx] = combo->currentText().toUTF8();
+                    });
+                    auto* remove_btn = row->addNew<Wt::WPushButton>("Remove");
+                    remove_btn->addStyleClass("button button-quiet button-small");
+                    remove_btn->clicked().connect([this, idx]() {
+                        if (idx < m_selection.additional_filaments.size()) {
+                            m_selection.additional_filaments.erase(m_selection.additional_filaments.begin() +
+                                                                   static_cast<std::ptrdiff_t>(idx));
+                            m_selection.filament_map.clear();
+                            m_selection.filament_overrides.clear();
+                            render();
+                        }
+                    });
                 }
-                if (updated.filament.empty() || selected_count > max_filament_slots) {
+            }
+
+            auto* add_row = add_container(*body, "setup-wizard-slot-row");
+            auto* add_combo = add_row->addNew<Wt::WComboBox>();
+            add_combo->addStyleClass("profile-combo");
+            fill_combo(*add_combo, filtered, filtered.front());
+            auto* add_btn = add_row->addNew<Wt::WPushButton>("+ Add slot");
+            add_btn->addStyleClass("button button-quiet");
+            add_btn->setEnabled(1 + m_selection.additional_filaments.size() < max_filament_slots);
+            add_btn->clicked().connect([this, add_combo]() {
+                if (1 + m_selection.additional_filaments.size() >= max_filament_slots)
+                    return;
+                m_selection.additional_filaments.push_back(add_combo->currentText().toUTF8());
+                m_selection.filament_map.clear();
+                m_selection.filament_overrides.clear();
+                render();
+            });
+
+            next_label = "Review";
+            next = [this, primary]() {
+                m_selection.filament = primary->currentText().toUTF8();
+                if (m_selection.filament.empty()) {
                     if (m_notify)
-                        m_notify("Select between 1 and 64 filament profiles.", NoticeKind::error);
+                        m_notify("Select a default filament profile.", NoticeKind::error);
                     return;
                 }
-                for (const auto& [name, choice] : choices) {
-                    if (!choice->isChecked() || name == updated.filament ||
-                        std::find(updated.additional_filaments.begin(), updated.additional_filaments.end(), name) !=
-                            updated.additional_filaments.end())
-                        continue;
-                    updated.additional_filaments.push_back(name);
-                }
-                if (selected_filaments(m_selection) != selected_filaments(updated)) {
-                    updated.filament_map.clear();
-                    updated.filament_overrides.clear();
-                }
-                m_selection = std::move(updated);
                 m_page = 3;
                 render();
             };
-            add_text(*body,
-                     "The primary filament is always slot 1. Checked profiles are added in catalog order as additional "
-                     "slots; up to 64 filament slots are supported.",
-                     "setup-wizard-copy");
         }
     } else {
-        add_text(*body, "Review setup", "setup-wizard-card-title");
+        add_text(*body, "Review server defaults", "setup-wizard-card-title");
         auto* summary = add_container(*body, "setup-wizard-summary");
         const auto add_summary = [&](const char* label, const std::string& value) {
             auto* row = add_container(*summary, "setup-wizard-summary-row");
@@ -1142,20 +1230,20 @@ void SetupWizard::render()
         add_summary("Printer", m_selection.printer);
         add_summary("Process", m_selection.process);
         const std::vector<std::string> filaments = selected_filaments(m_selection);
-        add_summary("Primary filament", filaments.empty() ? "None" : filaments.front());
-        add_summary("Additional filaments", filaments.size() <= 1 ? "None" : std::to_string(filaments.size() - 1));
+        add_summary("Default filament (Slot 1)", filaments.empty() ? "None" : filaments.front());
+        add_summary("Additional slots", filaments.size() <= 1 ? "None" : std::to_string(filaments.size() - 1));
         if (!filaments.empty()) {
             std::string names;
             for (std::size_t index = 0; index < filaments.size(); ++index) {
                 if (index != 0)
                     names += ", ";
-                names += filaments[index];
+                names += "Slot " + std::to_string(index + 1) + ": " + filaments[index];
             }
             add_summary("Slots", names);
         }
         add_text(*body,
-                 "Finishing applies this selection to the current project and stores it in this browser profile. Existing "
-                 "model files and their edits remain in the project.",
+                 "Finishing saves this printer, process and filament setup as the shared default for all sessions on "
+                 "this server. Existing model files remain untouched and each session keeps its own project.",
                  "setup-wizard-copy");
         next_label = "Finish setup";
         next = [this]() {
@@ -10705,6 +10793,8 @@ void DevicePanel::finish_test_connection(PrinterHostResult result)
     m_print_state.clear();
     connection.ready = true;
     m_settings.set(connection);
+    if (m_persist_connection)
+        m_persist_connection();
     update_host_controls();
     reset_monitor();
     show_status(true, std::string(printer_host_name(connection.host)) + " reachable",

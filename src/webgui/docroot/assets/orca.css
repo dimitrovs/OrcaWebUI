@@ -2922,6 +2922,48 @@ input {
     flex-shrink: 0;
 }
 
+.setup-wizard-filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0 12px;
+}
+
+.setup-wizard-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.setup-wizard-search {
+    flex: 1 1 220px;
+    min-width: 180px;
+}
+
+.setup-wizard-slots-box {
+    display: grid;
+    gap: 8px;
+    margin: 6px 0 10px;
+}
+
+.setup-wizard-slot-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.setup-wizard-slot-row > .profile-combo {
+    flex: 1 1 auto;
+}
+
+.setup-wizard-slot-label {
+    font-size: 0.85rem;
+    font-weight: 600;
+    min-width: 56px;
+    color: var(--ink-muted);
+}
+
 .device-flashforge-mappings {
     display: grid;
     margin-top: 7px;

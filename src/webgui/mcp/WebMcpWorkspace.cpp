@@ -2,6 +2,7 @@
 
 #include "engine/NativeEnvironment.hpp"
 #include "engine/ProfileCatalog.hpp"
+#include "model/ServerConfig.hpp"
 
 #include <system_error>
 
@@ -13,6 +14,13 @@ WebMcpWorkspace::WebMcpWorkspace(std::filesystem::path workspace_root)
     detail::ensure_native_environment();
     std::error_code ec;
     std::filesystem::create_directories(m_store.root(), ec);
+    const SharedServerConfig shared = load_shared_server_config();
+    if (shared.has_printer_connection)
+        m_printer_connection.set(shared.printer_connection);
+    if (shared.has_profile) {
+        m_settings.set(shared.default_profile);
+        return;
+    }
     const ProfileCatalog& custom = load_profile_catalog("Custom");
     if (custom.available()) {
         m_settings.set(default_profile_selection(custom));

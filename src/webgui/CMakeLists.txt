@@ -37,6 +37,8 @@ add_library(orcaslicer_webgui_model STATIC
     model/WebPreferences.hpp
     model/Localization.cpp
     model/Localization.hpp
+    model/ServerConfig.cpp
+    model/ServerConfig.hpp
 )
 target_include_directories(orcaslicer_webgui_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(orcaslicer_webgui_model PUBLIC cxx_std_17)

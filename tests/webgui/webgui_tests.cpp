@@ -11,6 +11,7 @@
 #include "model/ProfilePersistence.hpp"
 #include "model/OverrideSetFile.hpp"
 #include "model/PrinterConnection.hpp"
+#include "model/ServerConfig.hpp"
 #include "model/WebPreferences.hpp"
 #include "model/WebShortcuts.hpp"
 #include "model/ModelTransform.hpp"
@@ -4330,4 +4331,45 @@ TEST_CASE("Flashforge endpoint normalization accepts bare IP addresses", "[WebGU
     const auto with_scheme = orca::web::normalize_printer_endpoint("http://192.168.1.50/", orca::web::PrinterHostType::flashforge);
     REQUIRE(with_scheme.valid);
     CHECK(with_scheme.endpoint == "http://192.168.1.50");
+}
+
+TEST_CASE("SharedServerConfig persists setup, default profile, and printer connection", "[WebGUI]")
+{
+    const auto path = std::filesystem::temp_directory_path() / "orcawebui-shared-cfg-test.conf";
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+
+    orca::web::ProfileSelection prof;
+    prof.vendor = "Flashforge";
+    prof.printer = "Flashforge AD5X 0.4 nozzle";
+    prof.process = "0.20mm Standard @Flashforge AD5X 0.4 nozzle";
+    prof.filament = "Generic PLA @Flashforge";
+    prof.additional_filaments = {"Generic PETG @Flashforge"};
+    prof.filament_map = {1, 2};
+    prof.filament_overrides.resize(2);
+    prof.filament_overrides[0]["filament_colour"] = "#FF0000";
+    orca::web::save_shared_default_profile(prof, true, path);
+
+    orca::web::PrinterConnection conn;
+    conn.host = orca::web::PrinterHostType::flashforge;
+    conn.endpoint = "http://192.168.1.50";
+    conn.serial_number = "SN12345";
+    conn.api_key = "access-code";
+    orca::web::save_shared_printer_connection(conn, path);
+
+    const auto loaded = orca::web::load_shared_server_config(path);
+    CHECK(loaded.setup_completed);
+    REQUIRE(loaded.has_profile);
+    CHECK(loaded.default_profile.vendor == "Flashforge");
+    CHECK(loaded.default_profile.printer == "Flashforge AD5X 0.4 nozzle");
+    CHECK(loaded.default_profile.additional_filaments == std::vector<std::string>{"Generic PETG @Flashforge"});
+    REQUIRE(loaded.default_profile.filament_overrides.size() == 2);
+    CHECK(loaded.default_profile.filament_overrides[0].at("filament_colour") == "#FF0000");
+    REQUIRE(loaded.has_printer_connection);
+    CHECK(loaded.printer_connection.host == orca::web::PrinterHostType::flashforge);
+    CHECK(loaded.printer_connection.endpoint == "http://192.168.1.50");
+    CHECK(loaded.printer_connection.serial_number == "SN12345");
+    CHECK(loaded.printer_connection.api_key == "access-code");
+
+    std::filesystem::remove(path, ec);
 }
